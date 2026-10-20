@@ -56,6 +56,7 @@
 #include <linux/phy/phy.h>
 #include <linux/usb/typec_dp.h>
 #include <linux/usb/typec_mux.h>
+#include <drm/bridge/aux-bridge.h>
 
 #define CMN_SSM_BANDGAP			(0x21 << 2)
 #define CMN_SSM_BIAS			(0x22 << 2)
@@ -1491,6 +1492,7 @@ static int rockchip_typec_phy_probe(struct platform_device *pdev)
 
 	for_each_available_child_of_node(np, child_np) {
 		struct phy *phy;
+		ret = 0;
 
 		if (of_node_name_eq(child_np, "dp-port")) {
 			phy = devm_phy_create(dev, child_np,
@@ -1499,6 +1501,7 @@ static int rockchip_typec_phy_probe(struct platform_device *pdev)
 				tcphy->phys[TYPEC_PHY_DP] = phy;
 				phy_set_bus_width(phy, typec_dp_lane_get(tcphy));
 			}
+			ret = drm_aux_bridge_register_from_node(dev, child_np);
 		} else if (of_node_name_eq(child_np, "usb3-port")) {
 			phy = devm_phy_create(dev, child_np,
 					      &rockchip_usb3_phy_ops);
@@ -1506,6 +1509,12 @@ static int rockchip_typec_phy_probe(struct platform_device *pdev)
 				tcphy->phys[TYPEC_PHY_USB] = phy;
 		} else {
 			continue;
+		}
+
+		if (ret) {
+			pm_runtime_disable(dev);
+			of_node_put(child_np);
+			return ret;
 		}
 
 		if (IS_ERR(phy)) {
