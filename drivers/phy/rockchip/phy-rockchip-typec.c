@@ -434,6 +434,7 @@ struct rockchip_typec_phy {
 	bool flip;
 	u8 mode;
 	u8 new_mode;
+	u8 init_mode;	/* the mode of the last tcphy_phy_init() */
 };
 
 struct phy_reg {
@@ -887,6 +888,8 @@ static int tcphy_phy_init(struct rockchip_typec_phy *tcphy, u8 mode)
 
 	tcphy_cfg_24m(tcphy);
 	tcphy_set_lane_mapping(tcphy, mode);
+	tcphy->init_mode = mode;
+	dev_dbg(tcphy->dev, "phy init: mode 0x%x, flip %d\n", mode, tcphy->flip);
 
 	if (mode == MODE_DFP_DP) {
 		tcphy_cfg_usb3_to_usb2_only(tcphy, true);
@@ -1178,11 +1181,17 @@ static int rockchip_dp_phy_power_on(struct phy *phy)
 	if (tcphy->mode == new_mode)
 		goto unlock_ret;
 
+	dev_dbg(tcphy->dev, "dp power on: new mode 0x%x, mode 0x%x, init mode 0x%x\n",
+		new_mode, tcphy->mode, tcphy->init_mode);
+
 	/*
-	 * If the PHY has been power on, but the mode is not DP only mode,
-	 * re-init the PHY for setting all of 4 lanes to DP.
+	 * If the PHY has been powered on, but the mode is not DP only mode,
+	 * re-init the PHY for setting all of 4 lanes to DP. Re-init it also
+	 * when it was set up DP only and the new mode is not, so the lane map
+	 * follows a change from pin C or E to pin D.
 	 */
-	if (new_mode == MODE_DFP_DP && tcphy->mode != MODE_DISCONNECT) {
+	if (tcphy->mode != MODE_DISCONNECT &&
+	    (new_mode == MODE_DFP_DP || tcphy->init_mode == MODE_DFP_DP)) {
 		tcphy_phy_deinit(tcphy);
 		ret = tcphy_phy_init(tcphy, new_mode);
 	} else if (tcphy->mode == MODE_DISCONNECT) {
@@ -1287,6 +1296,9 @@ static int tcphy_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_state
 	default:
 		break;
 	}
+
+	dev_dbg(tcphy->dev, "mux set: state %lu, new mode 0x%x, hpd %d\n",
+		state->mode, tcphy->new_mode, hpd);
 
 	mutex_unlock(&tcphy->lock);
 
