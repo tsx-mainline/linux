@@ -7,6 +7,7 @@
 /dts-v1/;
 
 #include "rk3399-crestron-uc-pxx.dtsi"
+#include <dt-bindings/usb/pd.h>
 
 / {
 	model = "Crestron UC-P10";
@@ -72,4 +73,142 @@
 	 */
 	linux,keycodes = <KEY_MUTE KEY_VOLUMEUP KEY_VOLUMEDOWN
 			  KEY_PROG3 KEY_PROG2 KEY_PROG1>;
+};
+
+/*
+ * USB-C DisplayPort alternate mode.
+ *
+ * The fusb302 runs USB PD, so TCPM can enter the DisplayPort alt mode of
+ * a USB-C to DP or HDMI adapter. Both PD directions are 5 V only: the port
+ * offers 5 V at 0.9 A as a source and asks for 5 V only as a sink.
+ *
+ * The connector graph follows the usb-c-connector binding: port@0 (HS)
+ * goes to the dwc3 role switch as before, port@1 (SS) to the orientation
+ * switch of tcphy0 (its usb3-port), port@2 (SBU) to the mode switch of
+ * tcphy0 (its dp-port). The PHY sets the lane map and the DP lane count
+ * from the TCPM state, and its DRM AUX bridge links cdn-dp to the HPD
+ * bridge of the connector. USB stays high-speed: the dwc3 does not use
+ * the SuperSpeed PHY. The pin assignments are C, D and E.
+ *
+ * cdn-dp takes VOPB only (VOPB drives up to 4096 pixels wide, VOPL 2560).
+ * The DSI panel moves to VOPL. VOPL takes its pixel clock from GPLL
+ * (594 MHz, set by the CRU node): 594 / 4 = 148.5 MHz, the panel clock.
+ * VOPB keeps VPLL, and VPLL drives nothing else: dclk_vop0_div sets VPLL
+ * for each DP mode (clk-rk3399.c). The aclk of both VOPs comes from CPLL.
+ * U-Boot scans its logo out of VOPB, so VOPB keeps the logo memory and its
+ * IOMMU map. The DP audio stays off (no sound card).
+ */
+&cdn_dp {
+	phys = <&tcphy0_dp>;
+	status = "okay";
+};
+
+/delete-node/ &dp_in_vopl;
+/delete-node/ &vopl_out_dp;
+/delete-node/ &mipi_in_vopb;
+/delete-node/ &vopb_out_mipi;
+
+&dp_out {
+	dp_controller_output: endpoint {
+		remote-endpoint = <&dp_phy_in>;
+	};
+};
+
+&fusb0 {
+	connector {
+		/delete-property/ pd-disable;
+		source-pdos = <PDO_FIXED(5000, 900, PDO_FIXED_USB_COMM)>;
+		sink-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_USB_COMM)>;
+		op-sink-microwatt = <2500000>;
+
+		altmodes {
+			displayport {
+				svid = /bits/ 16 <0xff01>;
+				/*
+				 * DFP_D capable, DP signalling, receptacle,
+				 * DFP_D pin assignments C, D and E.
+				 */
+				vdo = <0x00001c46>;
+			};
+		};
+
+		ports {
+			port@1 {
+				reg = <1>;
+
+				usbc_ss: endpoint {
+					remote-endpoint = <&tcphy0_typec_ss>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+
+				usbc_dp: endpoint {
+					remote-endpoint = <&tcphy0_typec_dp>;
+				};
+			};
+		};
+	};
+};
+
+&tcphy0 {
+	status = "okay";
+};
+
+&tcphy0_dp {
+	mode-switch;
+
+	port {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		tcphy0_typec_dp: endpoint@0 {
+			reg = <0>;
+			remote-endpoint = <&usbc_dp>;
+		};
+
+		dp_phy_in: endpoint@1 {
+			reg = <1>;
+			remote-endpoint = <&dp_controller_output>;
+		};
+	};
+};
+
+&tcphy0_usb3 {
+	orientation-switch;
+
+	port {
+		tcphy0_typec_ss: endpoint {
+			remote-endpoint = <&usbc_ss>;
+		};
+	};
+};
+
+&vopb {
+	/* The list of the board dtsi, and aclk_vop0_pre from CPLL (800 / 2). */
+	assigned-clocks = <&cru DCLK_VOP0_DIV>, <&cru DCLK_VOP0>,
+			  <&cru PLL_VPLL>, <&cru ACLK_VOP0_PRE>,
+			  <&cru ACLK_VOP0>, <&cru HCLK_VOP0>;
+	assigned-clock-parents = <&cru PLL_VPLL>, <&cru DCLK_VOP0_DIV>,
+				 <0>, <&cru PLL_CPLL>;
+	assigned-clock-rates = <0>, <0>,
+			       <1188000000>, <400000000>,
+			       <400000000>, <100000000>;
+};
+
+&vopl {
+	/*
+	 * The panel clock from GPLL (594 MHz / 4), and aclk_vop1_pre from
+	 * CPLL (800 / 2). ACLK/HCLK repeated: this list replaces the one of
+	 * the base vopl.
+	 */
+	assigned-clocks = <&cru DCLK_VOP1_DIV>, <&cru DCLK_VOP1>,
+			  <&cru ACLK_VOP1_PRE>, <&cru ACLK_VOP1>,
+			  <&cru HCLK_VOP1>;
+	assigned-clock-parents = <&cru PLL_GPLL>, <&cru DCLK_VOP1_DIV>,
+				 <&cru PLL_CPLL>;
+	assigned-clock-rates = <148500000>, <0>,
+			       <400000000>, <400000000>,
+			       <100000000>;
 };
