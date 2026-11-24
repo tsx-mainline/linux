@@ -26,9 +26,9 @@ properties:
     const: crestron,uc-pxx-poe
 
   pse-det-gpios:
-    description: The PSE detection lines. Active high: a line that is
-      asserted shows a PSE detection, and with no line asserted no PSE
-      class was detected.
+    description: The PSE detection lines, active high. A line that is
+      asserted shows a PSE detection. With no line asserted, no PSE class
+      was detected.
     minItems: 1
     maxItems: 2
 
