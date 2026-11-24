@@ -9,6 +9,7 @@
 #include <linux/extcon.h>
 #include <linux/firmware.h>
 #include <linux/mfd/syscon.h>
+#include <linux/moduleparam.h>
 #include <linux/phy/phy.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
@@ -51,6 +52,17 @@ static inline struct cdn_dp_device *bridge_to_dp(struct drm_bridge *bridge)
 #define CDN_DPCD_TIMEOUT_MS	5000
 #define CDN_DP_FIRMWARE		"rockchip/dptx.bin"
 MODULE_FIRMWARE(CDN_DP_FIRMWARE);
+
+/*
+ * A mode that does not fit the link at 8 bpc may run at 6 bpc (18 bpp), with
+ * the VOP dithering RGB888 down to RGB666. Off by default: then a mode runs at
+ * 8 bpc, or at 6 bpc only on a 6 bpc sink, as before. A change takes effect
+ * at the next mode probe (a replug) and the next mode set.
+ */
+static bool cdn_dp_6bpc;
+module_param(cdn_dp_6bpc, bool, 0644);
+MODULE_PARM_DESC(cdn_dp_6bpc,
+		 "Drive a mode at 6 bpc, dithered, when it does not fit the link at 8 bpc (default: off)");
 
 struct cdn_dp_data {
 	u8 max_phy;
@@ -309,35 +321,11 @@ get_cache:
 	return drm_edid;
 }
 
-static enum drm_mode_status
-cdn_dp_bridge_mode_valid(struct drm_bridge *bridge,
-			 const struct drm_display_info *display_info,
-			 const struct drm_display_mode *mode)
+/* The link capacity for the video, in Mbit/s: about 80 % of the raw rate. */
+static u32 cdn_dp_link_capacity(struct cdn_dp_device *dp)
 {
-	struct cdn_dp_bridge *dp_bridge = bridge_to_dp_bridge(bridge);
-	struct cdn_dp_device *dp = bridge_to_dp(bridge);
-	u32 requested, actual, rate, sink_max, source_max = 0;
-	u8 lanes, bpc;
-
-	/* If DP is disconnected, every mode is invalid */
-	if (!dp_bridge->connected || !dp->connected)
-		return MODE_BAD;
-
-	/*
-	 * A 10 bpc sink is driven at 8 bpc (cdn_dp_display_info_update()), for
-	 * the link bandwidth: 3840x2160@60 (594 MHz) at 10 bpc needs 17820,
-	 * more than the 17280 of four HBR2 lanes; at 8 bpc it needs 14256.
-	 */
-	switch (display_info->bpc) {
-	case 6:
-		bpc = 6;
-		break;
-	default:
-		bpc = 8;
-		break;
-	}
-
-	requested = mode->clock * bpc * 3 / 1000;
+	u32 actual, rate, sink_max, source_max;
+	u8 lanes;
 
 	source_max = dp->lanes;
 	sink_max = drm_dp_max_lane_count(dp->dpcd);
@@ -350,7 +338,57 @@ cdn_dp_bridge_mode_valid(struct drm_bridge *bridge,
 	actual = rate * lanes / 100;
 
 	/* efficiency is about 0.8 */
-	actual = actual * 8 / 10;
+	return actual * 8 / 10;
+}
+
+/* The bandwidth of a mode at @bpc, in Mbit/s. */
+static u32 cdn_dp_mode_bandwidth(int clock, unsigned int bpc)
+{
+	return clock * bpc * 3 / 1000;
+}
+
+/*
+ * True if cdn_dp_6bpc drives a mode of @clock kHz at 6 bpc on the sink
+ * @display_info: the option is on, the sink takes more than 6 bpc, and the
+ * mode does not fit the link at 8 bpc.
+ */
+static bool cdn_dp_use_6bpc_fallback(struct cdn_dp_device *dp,
+				     const struct drm_display_info *display_info,
+				     int clock)
+{
+	return READ_ONCE(cdn_dp_6bpc) && display_info->bpc != 6 &&
+	       cdn_dp_mode_bandwidth(clock, 8) > cdn_dp_link_capacity(dp);
+}
+
+static enum drm_mode_status
+cdn_dp_bridge_mode_valid(struct drm_bridge *bridge,
+			 const struct drm_display_info *display_info,
+			 const struct drm_display_mode *mode)
+{
+	struct cdn_dp_bridge *dp_bridge = bridge_to_dp_bridge(bridge);
+	struct cdn_dp_device *dp = bridge_to_dp(bridge);
+	u32 requested, actual;
+	u8 bpc;
+
+	/* If DP is disconnected, every mode is invalid */
+	if (!dp_bridge->connected || !dp->connected)
+		return MODE_BAD;
+
+	/*
+	 * A 10 bpc sink is driven at 8 bpc (cdn_dp_display_info_update()), for
+	 * the link bandwidth: 3840x2160@60 (594 MHz) at 10 bpc needs 17820,
+	 * more than the 17280 of four HBR2 lanes; at 8 bpc it needs 14256.
+	 * A 6 bpc sink, or any sink with cdn_dp_6bpc on, takes a mode that
+	 * fits at 6 bpc: 3840x1600@60 (422 MHz) needs 7596 at 6 bpc against
+	 * the 8640 of two HBR2 lanes, at 8 bpc 10128.
+	 */
+	if (display_info->bpc == 6 || READ_ONCE(cdn_dp_6bpc))
+		bpc = 6;
+	else
+		bpc = 8;
+
+	requested = cdn_dp_mode_bandwidth(mode->clock, bpc);
+	actual = cdn_dp_link_capacity(dp);
 
 	if (requested > actual) {
 		DRM_DEV_DEBUG_KMS(dp->dev,
@@ -654,25 +692,29 @@ out:
 }
 
 static void cdn_dp_display_info_update(struct cdn_dp_device *dp,
-				       struct drm_display_info *display_info)
+				       struct drm_display_info *display_info,
+				       const struct rockchip_crtc_state *s)
 {
 	struct video_info *video = &dp->video_info;
 
-	/* Drive a 10 bpc sink at 8 bpc: see cdn_dp_bridge_mode_valid(). */
-	switch (display_info->bpc) {
-	case 6:
+	/*
+	 * Drive a 10 bpc sink at 8 bpc: see cdn_dp_bridge_mode_valid(). A 6 bpc
+	 * sink, and a mode that cdn_dp_encoder_atomic_check() set to 6 bpc
+	 * (cdn_dp_6bpc), run at 6 bpc.
+	 */
+	if (display_info->bpc == 6 || (s && s->output_bpc == 6))
 		video->color_depth = 6;
-		break;
-	default:
+	else
 		video->color_depth = 8;
-		break;
-	}
 }
 
 static void cdn_dp_bridge_atomic_enable(struct drm_bridge *bridge, struct drm_atomic_commit *state)
 {
 	struct cdn_dp_device *dp = bridge_to_dp(bridge);
 	struct cdn_dp_bridge *dp_bridge = bridge_to_dp_bridge(bridge);
+	const struct rockchip_crtc_state *s = NULL;
+	struct drm_connector_state *conn_state;
+	struct drm_crtc_state *crtc_state;
 	struct drm_connector *connector;
 	int ret, val;
 
@@ -680,7 +722,14 @@ static void cdn_dp_bridge_atomic_enable(struct drm_bridge *bridge, struct drm_at
 	if (!connector)
 		return;
 
-	cdn_dp_display_info_update(dp, &connector->display_info);
+	conn_state = drm_atomic_get_new_connector_state(state, connector);
+	if (conn_state && conn_state->crtc) {
+		crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
+		if (crtc_state)
+			s = to_rockchip_crtc_state(crtc_state);
+	}
+
+	cdn_dp_display_info_update(dp, &connector->display_info, s);
 
 	ret = drm_of_encoder_active_endpoint_id(dp->dev->of_node, &dp_bridge->encoder.encoder);
 	if (ret < 0) {
@@ -777,9 +826,26 @@ static int cdn_dp_encoder_atomic_check(struct drm_encoder *encoder,
 				       struct drm_connector_state *conn_state)
 {
 	struct rockchip_crtc_state *s = to_rockchip_crtc_state(crtc_state);
+	struct cdn_dp_bridge *dp_bridge = container_of(encoder,
+						       struct cdn_dp_bridge,
+						       encoder.encoder);
+	struct drm_connector *connector = conn_state->connector;
 
 	s->output_mode = ROCKCHIP_OUT_MODE_AAAA;
 	s->output_type = DRM_MODE_CONNECTOR_DisplayPort;
+
+	/*
+	 * output_bpc 6 makes the VOP dither the 10-bit output down to RGB666
+	 * (pre_dither_down and dither_down, as for a 6 bpc eDP panel); 0 keeps
+	 * the 10-bit output of before. Only the cdn_dp_6bpc fallback sets 6: a
+	 * 6 bpc sink keeps its old path.
+	 */
+	if (connector &&
+	    cdn_dp_use_6bpc_fallback(dp_bridge->parent, &connector->display_info,
+				     crtc_state->adjusted_mode.clock))
+		s->output_bpc = 6;
+	else
+		s->output_bpc = 0;
 
 	return 0;
 }
