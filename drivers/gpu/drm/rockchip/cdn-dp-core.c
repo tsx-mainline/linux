@@ -323,10 +323,11 @@ cdn_dp_bridge_mode_valid(struct drm_bridge *bridge,
 	if (!dp_bridge->connected || !dp->connected)
 		return MODE_BAD;
 
+	/*
+	 * The VOP feeds cdn-dp 8 bits per component (ROCKCHIP_OUT_MODE_AAAA),
+	 * so a 10 bpc sink is driven at 8 bpc (cdn_dp_display_info_update()).
+	 */
 	switch (display_info->bpc) {
-	case 10:
-		bpc = 10;
-		break;
 	case 6:
 		bpc = 6;
 		break;
@@ -647,10 +648,8 @@ static void cdn_dp_display_info_update(struct cdn_dp_device *dp,
 {
 	struct video_info *video = &dp->video_info;
 
+	/* The VOP output is 8 bpc (ROCKCHIP_OUT_MODE_AAAA): drive 10 bpc as 8. */
 	switch (display_info->bpc) {
-	case 10:
-		video->color_depth = 10;
-		break;
 	case 6:
 		video->color_depth = 6;
 		break;
