@@ -20,8 +20,9 @@
  *    100 ms apart. It drives the line high only if the 3 reads are equal
  *    and name PoE+ or no PSE class.
  *  - After that it reads the lines every second. The line goes high only
- *    after 3 equal reads of PoE+ or no PSE class, and low after 2 equal
- *    reads of PoE (the vendor's rule).
+ *    after 3 equal reads of PoE+ or no PSE class, and low after 2 reads
+ *    in a row of the class PoE, whatever their raw levels (the vendor's
+ *    rule: it compares classes).
  *  - A read error drives the line low at once. An error to get an input
  *    line keeps the line low until the next boot.
  *  - The pinctrl state of the device pulls USB_CURRENT down, so the line
@@ -45,7 +46,7 @@
 #define UC_PXX_POE_READ_MS	100	/* between the reads at probe */
 #define UC_PXX_POE_POLL_MS	1000
 #define UC_PXX_POE_HIGH_COUNT	3	/* equal reads to go high */
-#define UC_PXX_POE_LOW_COUNT	2	/* equal reads to go low */
+#define UC_PXX_POE_LOW_COUNT	2	/* PoE (802.3af) reads to go low */
 #define UC_PXX_POE_BUF		48	/* "det -517 -517 at -517" fits */
 
 enum uc_pxx_poe_class {
@@ -64,6 +65,7 @@ struct uc_pxx_poe_sample {
 struct uc_pxx_poe_state {
 	struct uc_pxx_poe_sample last;
 	unsigned int same;	/* reads in a row equal to last; 0 = none */
+	unsigned int af;	/* reads in a row of the class PoE (802.3af) */
 	bool high;		/* the level of USB_CURRENT */
 };
 
@@ -136,7 +138,10 @@ static bool uc_pxx_poe_sample_eq(const struct uc_pxx_poe_sample *a,
 
 /*
  * Feed one read @s of class @c to the state. Returns true if the level of
- * USB_CURRENT changes.
+ * USB_CURRENT changes. The rise counts reads with equal raw levels; the
+ * fall counts reads of the class PoE, as the vendor firmware does, so a
+ * detection line that changes between two PoE reads still lowers the
+ * limit.
  */
 static bool uc_pxx_poe_step(struct uc_pxx_poe_state *st,
 			    const struct uc_pxx_poe_sample *s,
@@ -146,6 +151,7 @@ static bool uc_pxx_poe_step(struct uc_pxx_poe_state *st,
 
 	if (c == UC_PXX_POE_ERROR) {
 		st->same = 0;
+		st->af = 0;
 		st->high = false;
 		return st->high != old;
 	}
@@ -158,10 +164,17 @@ static bool uc_pxx_poe_step(struct uc_pxx_poe_state *st,
 		st->same = 1;
 	}
 
+	if (c == UC_PXX_POE_AF) {
+		if (st->af < UC_PXX_POE_LOW_COUNT)
+			st->af++;
+	} else {
+		st->af = 0;
+	}
+
 	if (uc_pxx_poe_class_high(c)) {
 		if (st->same >= UC_PXX_POE_HIGH_COUNT)
 			st->high = true;
-	} else if (st->same >= UC_PXX_POE_LOW_COUNT) {
+	} else if (st->af >= UC_PXX_POE_LOW_COUNT) {
 		st->high = false;
 	}
 
