@@ -583,6 +583,19 @@ source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
+config UC_PXX_POE
+	tristate "Crestron UC-Pxx PoE class and USB-C current limit"
+	depends on OF && GPIOLIB
+	depends on ARCH_ROCKCHIP || COMPILE_TEST
+	help
+	  The Crestron UC-P10 and UC-P8 select the current limit of the
+	  USB-C VBUS switch by a GPIO. This driver reads the PoE class from
+	  the PoE front end at boot and sets the higher limit unless the
+	  unit runs from an 802.3af PSE, as the vendor firmware does.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called uc-pxx-poe.
+
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
