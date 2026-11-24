@@ -42,6 +42,19 @@ enum {
 					 BIT(DP_PIN_ASSIGN_C) | \
 					 BIT(DP_PIN_ASSIGN_E))
 
+/*
+ * Prefer a DP-only pin assignment (C, else E: four DP lanes) over a
+ * multi-function one (D: two DP lanes and USB 3) at the first Configure,
+ * also when the partner sets "multi-function preferred". A port that does
+ * not use its USB 3 lanes gains nothing from D and loses half of the DP
+ * bandwidth, and a dock may keep the lane count of its first Configure.
+ * A new value is used at the next first Configure (a replug).
+ */
+static bool prefer_dp_only = true;
+module_param(prefer_dp_only, bool, 0644);
+MODULE_PARM_DESC(prefer_dp_only,
+		 "Prefer pin assignment C or E (4 DP lanes) over D at the first Configure (default: true)");
+
 /* Pin assignments where one channel is for USB */
 #define DP_PIN_ASSIGN_MULTI_FUNC_MASK	(BIT(DP_PIN_ASSIGN_B) | \
 					 BIT(DP_PIN_ASSIGN_D) | \
@@ -136,7 +149,8 @@ static int dp_altmode_configure(struct dp_altmode *dp, u8 con)
 	/* Determining the initial pin assignment. */
 	if (!DP_CONF_GET_PIN_ASSIGN(dp->data.conf)) {
 		/* Is USB together with DP preferred */
-		if (dp->data.status & DP_STATUS_PREFER_MULTI_FUNC &&
+		if (!(prefer_dp_only && pin_assign & DP_PIN_ASSIGN_DP_ONLY_MASK) &&
+		    dp->data.status & DP_STATUS_PREFER_MULTI_FUNC &&
 		    pin_assign & DP_PIN_ASSIGN_MULTI_FUNC_MASK)
 			pin_assign &= DP_PIN_ASSIGN_MULTI_FUNC_MASK;
 		else if (pin_assign & DP_PIN_ASSIGN_DP_ONLY_MASK) {
@@ -148,6 +162,10 @@ static int dp_altmode_configure(struct dp_altmode *dp, u8 con)
 
 		if (!pin_assign)
 			return -EINVAL;
+
+		dev_dbg(&dp->alt->dev,
+			"pin assignment 0x%02x (partner vdo 0x%08x, status 0x%08x, prefer_dp_only %d)\n",
+			pin_assign, dp->alt->vdo, dp->data.status, prefer_dp_only);
 
 		conf |= DP_CONF_SET_PIN_ASSIGN(pin_assign);
 	}
@@ -187,6 +205,13 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 				dp->pending_irq_hpd = true;
 		}
 	} else {
+		/*
+		 * Set the mux for the new HPD state before DRM hears of it:
+		 * the DP driver reads the lane count of the mux in its HPD
+		 * work. dp_altmode_attention() notifies again after this,
+		 * which sets the same state.
+		 */
+		dp_altmode_notify(dp);
 		drm_connector_oob_hotplug_event(dp->connector_fwnode,
 						hpd ? connector_status_connected :
 						      connector_status_disconnected);
@@ -203,6 +228,17 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 
 static int dp_altmode_configured(struct dp_altmode *dp)
 {
+	int ret;
+
+	dev_dbg(&dp->alt->dev, "configured: conf 0x%08x status 0x%08x\n",
+		dp->data.conf, dp->data.status);
+
+	/*
+	 * Set the mux (the lane count that the DP driver reads) before a
+	 * pending HPD reaches DRM.
+	 */
+	ret = dp_altmode_notify(dp);
+
 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "configuration");
 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "pin_assignment");
 	/*
@@ -222,7 +258,7 @@ static int dp_altmode_configured(struct dp_altmode *dp)
 		}
 	}
 
-	return dp_altmode_notify(dp);
+	return ret;
 }
 
 static int dp_altmode_configure_vdm(struct dp_altmode *dp, u32 conf)
