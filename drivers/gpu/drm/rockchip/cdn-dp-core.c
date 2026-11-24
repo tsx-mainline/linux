@@ -405,6 +405,13 @@ static int cdn_dp_get_sink_capability(struct cdn_dp_device *dp)
 		return ret;
 	}
 
+	dev_dbg(dp->dev,
+		"sink caps: DPCD rev 0x%02x, max rate %d kHz, max lanes %u, downstream port 0x%02x, port lanes %u\n",
+		dp->dpcd[DP_DPCD_REV], drm_dp_max_link_rate(dp->dpcd),
+		drm_dp_max_lane_count(dp->dpcd),
+		dp->dpcd[DP_DOWNSTREAMPORT_PRESENT],
+		dp->active_port >= 0 ? dp->port[dp->active_port]->lanes : 0);
+
 	return 0;
 }
 
@@ -448,6 +455,8 @@ static int cdn_dp_enable_phy(struct cdn_dp_device *dp, struct cdn_dp_port *port)
 	}
 
 	port->lanes = cdn_dp_get_port_lanes(port);
+	dev_dbg(dp->dev, "enable phy: port %d, lanes %u, flip %d\n",
+		port->id, port->lanes, property.intval);
 	ret = cdn_dp_set_host_cap(dp, port->lanes, property.intval);
 	if (ret) {
 		DRM_DEV_ERROR(dp->dev, "set host capabilities failed: %d\n",

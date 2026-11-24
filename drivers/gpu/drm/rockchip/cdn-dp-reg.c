@@ -539,6 +539,7 @@ static int cdn_dp_get_training_status(struct cdn_dp_device *dp)
 
 	dp->max_rate = drm_dp_bw_code_to_link_rate(status[0]);
 	dp->max_lanes = status[1];
+	dev_dbg(dp->dev, "link status: %*ph\n", (int)sizeof(status), status);
 
 err_get_training_status:
 	if (ret)
@@ -672,6 +673,11 @@ int cdn_dp_config_video(struct cdn_dp_device *dp)
 		}
 	} while ((symbol <= 1) || (tu_size_reg - symbol < 4) ||
 		 (rem > 850) || (rem < 100));
+
+	dev_dbg(dp->dev,
+		"video: clk %d kHz, bpc %u, lanes %u, link %u MHz: tu %u, valid symbol %llu, rem %u\n",
+		mode->clock, video->color_depth, dp->max_lanes, link_rate,
+		tu_size_reg, symbol, rem);
 
 	val = symbol + (tu_size_reg << 8);
 	val |= TU_CNT_RST_EN;
