@@ -296,6 +296,9 @@ enum frs_typec_current {
 
 #define GET_SINK_CAP_RETRY_MS	100
 #define SEND_DISCOVERY_VDM_RETRY_MS	100
+/* Re-arm a failed SOP Discover Identity this often, this late */
+#define DISC_IDENT_REARMS		3
+#define DISC_IDENT_REARM_MS		1000
 
 struct pd_mode_data {
 	int svid_index;		/* current SVID index		*/
@@ -607,6 +610,8 @@ struct tcpm_port {
 
 	/* VDM Discovery State to determine message sent */
 	enum vdm_discovery_states vdm_discovery_state;
+	/* Discover Identity re-arms after a failed SOP attempt */
+	u8 disc_ident_rearms;
 
 	/* PD state for Vendor Defined Messages */
 	enum vdm_states vdm_state;
@@ -1964,6 +1969,28 @@ static int tcpm_ams_start(struct tcpm_port *port, enum tcpm_ams ams)
 }
 
 /*
+ * A bus-powered dock can miss the first SOP Discover Identity (no GoodCRC:
+ * its PD controller still starts up on the new VBUS) and then never gets
+ * another one, so it gets no alternate mode until a replug. Re-arm the
+ * discovery a few times, a second apart, while no Discover Identity ACK
+ * came. Called with port->lock held, after a VDM send error or a response
+ * timeout.
+ */
+static void tcpm_rearm_discover_ident(struct tcpm_port *port, const char *why)
+{
+	if (port->vdm_discovery_state != VDM_DISCOVERY_UNKNOWN ||
+	    port->tx_sop_type != TCPC_TX_SOP || !port->explicit_contract ||
+	    port->disc_ident_rearms >= DISC_IDENT_REARMS)
+		return;
+
+	port->disc_ident_rearms++;
+	tcpm_log(port, "Discover Identity %s: re-arm %u of %u in %u ms", why,
+		 port->disc_ident_rearms, DISC_IDENT_REARMS,
+		 DISC_IDENT_REARM_MS);
+	mod_vdm_discovery_delayed_work(port, DISC_IDENT_REARM_MS);
+}
+
+/*
  * VDM/VDO handling functions
  */
 static void tcpm_queue_vdm(struct tcpm_port *port, const u32 header,
@@ -2361,6 +2388,8 @@ static void tcpm_update_vdm_discovery_state(struct tcpm_port *port,
 			       vdm_discovery_state_strings[new_state]);
 
 	port->vdm_discovery_state = new_state;
+	if (new_state == VDM_DISCOVERY_UNKNOWN)
+		port->disc_ident_rearms = 0;
 }
 
 static int tcpm_handle_discover_mode(struct tcpm_port *port, u32 *response,
@@ -3023,6 +3052,7 @@ static void vdm_run_state_machine(struct tcpm_port *port)
 		port->vdm_state = VDM_STATE_ERR_TMOUT;
 		if (port->ams != NONE_AMS)
 			tcpm_ams_finish(port);
+		tcpm_rearm_discover_ident(port, "timed out");
 		break;
 	case VDM_STATE_ERR_SEND:
 		/*
@@ -3050,8 +3080,10 @@ static void vdm_run_state_machine(struct tcpm_port *port)
 		} else {
 			tcpm_ams_finish(port);
 			port->vdo_data[0] = 0;
-			if (port->tx_sop_type == TCPC_TX_SOP)
+			if (port->tx_sop_type == TCPC_TX_SOP) {
+				tcpm_rearm_discover_ident(port, "send failed");
 				break;
+			}
 			/* Handle SOP' Transmission Errors */
 			switch (PD_VDO_CMD(vdo_hdr)) {
 			/*
