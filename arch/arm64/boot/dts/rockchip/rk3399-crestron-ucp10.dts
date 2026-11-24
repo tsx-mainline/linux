@@ -12,6 +12,22 @@
 / {
 	model = "Crestron UC-P10";
 	compatible = "crestron,uc-p10", "rockchip,rk3399";
+
+	/*
+	 * The PoE class sets the current limit of the USB-C VBUS switch
+	 * (USB_CURRENT, GPIO4_D1; high = the higher limit), by the rule of
+	 * the vendor firmware: low only on an 802.3af PSE. The PoE lines
+	 * keep their pull-ups from the pinctrl hog of the board dtsi.
+	 */
+	poe {
+		compatible = "crestron,uc-pxx-poe";
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb_current_pin>;
+		pse-det-gpios = <&gpio2 RK_PA6 GPIO_ACTIVE_HIGH>,
+				<&gpio2 RK_PA7 GPIO_ACTIVE_HIGH>;
+		poe-at-gpios = <&gpio2 RK_PB0 GPIO_ACTIVE_LOW>;
+		usb-current-gpios = <&gpio4 RK_PD1 GPIO_ACTIVE_HIGH>;
+	};
 };
 
 &backlight {
@@ -211,4 +227,12 @@
 	assigned-clock-rates = <148500000>, <0>,
 			       <400000000>, <400000000>,
 			       <100000000>;
+};
+
+&pinctrl {
+	poe {
+		usb_current_pin: usb-current-pin {
+			rockchip,pins = <4 RK_PD1 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
 };
