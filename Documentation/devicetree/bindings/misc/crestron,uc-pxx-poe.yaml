@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/crestron,uc-pxx-poe.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Crestron UC-Pxx PoE class and USB-C current limit
+
+maintainers:
+  - unex <7575866+unex@users.noreply.github.com>
+
+description:
+  The PoE front end of the Crestron UC-P10 and UC-P8 reports the PSE
+  detection on two lines and an 802.3at grant on a third. A GPIO selects
+  the current limit of the switch that feeds the USB-C VBUS. The higher
+  limit is set unless the unit runs from an 802.3af PSE.
+
+properties:
+  compatible:
+    const: crestron,uc-pxx-poe
+
+  pse-det-gpios:
+    description: The PSE detection lines. Asserted means detected.
+    minItems: 1
+    maxItems: 2
+
+  poe-at-gpios:
+    description: The 802.3at grant line. Asserted means granted.
+    maxItems: 1
+
+  usb-current-gpios:
+    description: The current limit select of the USB-C VBUS switch.
+      Asserted selects the higher limit.
+    maxItems: 1
+
+required:
+  - compatible
+  - pse-det-gpios
+  - poe-at-gpios
+  - usb-current-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    poe {
+        compatible = "crestron,uc-pxx-poe";
+        pse-det-gpios = <&gpio2 6 GPIO_ACTIVE_HIGH>, <&gpio2 7 GPIO_ACTIVE_HIGH>;
+        poe-at-gpios = <&gpio2 8 GPIO_ACTIVE_LOW>;
+        usb-current-gpios = <&gpio4 25 GPIO_ACTIVE_HIGH>;
+    };
+...
