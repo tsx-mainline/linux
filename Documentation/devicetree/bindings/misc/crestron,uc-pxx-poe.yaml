@@ -9,23 +9,32 @@ title: Crestron UC-Pxx PoE class and USB-C current limit
 maintainers:
   - unex <7575866+unex@users.noreply.github.com>
 
-description:
-  The PoE front end of the Crestron UC-P10 and UC-P8 reports the PSE
-  detection on two lines and an 802.3at grant on a third. A GPIO selects
-  the current limit of the switch that feeds the USB-C VBUS. The higher
-  limit is set unless the unit runs from an 802.3af PSE.
+description: |
+  The Crestron UC-P10 and UC-P8 are powered over Ethernet. Their PoE front
+  end drives two PSE detection lines (PSE_DET1, PSE_DET2) and an 802.3at
+  line (POE_802_3AT) to GPIO inputs. A GPIO output (USB_CURRENT) selects
+  the current limit of the switch that feeds the USB-C VBUS.
+
+  The levels are those that the vendor firmware reads: both detection lines
+  low means that no PSE class was detected (the vendor name is "Private"),
+  a detection line high means a PSE detection, and the 802.3at line low
+  means an 802.3at (PoE+) PSE. USB_CURRENT low selects the lower limit
+  (500 mA in the vendor firmware), high the higher limit (1000 mA).
 
 properties:
   compatible:
     const: crestron,uc-pxx-poe
 
   pse-det-gpios:
-    description: The PSE detection lines. Asserted means detected.
+    description: The PSE detection lines. Active high: a line that is
+      asserted shows a PSE detection, and with no line asserted no PSE
+      class was detected.
     minItems: 1
     maxItems: 2
 
   poe-at-gpios:
-    description: The 802.3at grant line. Asserted means granted.
+    description: The 802.3at line, asserted on an 802.3at (PoE+) PSE
+      (active low on the UC-P10).
     maxItems: 1
 
   usb-current-gpios:
