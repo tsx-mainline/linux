@@ -568,6 +568,21 @@ config MCHP_LAN966X_PCI
 	    - lan966x-miim (MDIO_MSCC_MIIM)
 	    - lan966x-switch (LAN966X_SWITCH)
 
+config UC_PXX_POE
+	tristate "Crestron UC-Pxx PoE class and USB-C current limit"
+	depends on OF && GPIOLIB
+	depends on ARCH_ROCKCHIP || COMPILE_TEST
+	help
+	  The Crestron UC-P10 and UC-P8 select the current limit of the
+	  USB-C VBUS switch by a GPIO. This driver reads the PoE class from
+	  the PoE front end and sets the higher limit unless the unit runs
+	  from an 802.3af PSE, as the vendor firmware does. It reads the
+	  class again every second, and it keeps the lower limit when the
+	  lines cannot be read or the reads do not agree.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called uc-pxx-poe.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
@@ -583,19 +598,6 @@ source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
-config UC_PXX_POE
-	tristate "Crestron UC-Pxx PoE class and USB-C current limit"
-	depends on OF && GPIOLIB
-	depends on ARCH_ROCKCHIP || COMPILE_TEST
-	help
-	  The Crestron UC-P10 and UC-P8 select the current limit of the
-	  USB-C VBUS switch by a GPIO. This driver reads the PoE class from
-	  the PoE front end at boot and sets the higher limit unless the
-	  unit runs from an 802.3af PSE, as the vendor firmware does.
-
-	  To compile this driver as a module, choose M here: the module
-	  will be called uc-pxx-poe.
-
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"

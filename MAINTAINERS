@@ -6958,6 +6958,12 @@ S:	Maintained
 F:	Documentation/hwmon/crps.rst
 F:	drivers/hwmon/pmbus/crps.c
 
+CRESTRON UC-PXX POE CLASS AND USB-C CURRENT LIMIT DRIVER
+M:	unex <7575866+unex@users.noreply.github.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/misc/crestron,uc-pxx-poe.yaml
+F:	drivers/misc/uc-pxx-poe.c
+
 CRYPTO API
 M:	Herbert Xu <herbert@gondor.apana.org.au>
 M:	"David S. Miller" <davem@davemloft.net>
