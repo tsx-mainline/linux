@@ -324,8 +324,9 @@ cdn_dp_bridge_mode_valid(struct drm_bridge *bridge,
 		return MODE_BAD;
 
 	/*
-	 * The VOP feeds cdn-dp 8 bits per component (ROCKCHIP_OUT_MODE_AAAA),
-	 * so a 10 bpc sink is driven at 8 bpc (cdn_dp_display_info_update()).
+	 * A 10 bpc sink is driven at 8 bpc (cdn_dp_display_info_update()), for
+	 * the link bandwidth: 3840x2160@60 (594 MHz) at 10 bpc needs 17820,
+	 * more than the 17280 of four HBR2 lanes; at 8 bpc it needs 14256.
 	 */
 	switch (display_info->bpc) {
 	case 6:
@@ -657,7 +658,7 @@ static void cdn_dp_display_info_update(struct cdn_dp_device *dp,
 {
 	struct video_info *video = &dp->video_info;
 
-	/* The VOP output is 8 bpc (ROCKCHIP_OUT_MODE_AAAA): drive 10 bpc as 8. */
+	/* Drive a 10 bpc sink at 8 bpc: see cdn_dp_bridge_mode_valid(). */
 	switch (display_info->bpc) {
 	case 6:
 		video->color_depth = 6;
