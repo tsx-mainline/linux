@@ -109,7 +109,12 @@ static struct rockchip_pll_rate_table rk3399_pll_rates[] = {
  * VPLL: the rates of rk3399_pll_rates up to 1200 MHz, and the integer-mode
  * rates of common display pixel clocks (CEA, DMT and CVT reduced blanking).
  * The pixel clock of VOPB (dclk_vop0_div, CLK_SET_RATE_PARENT) then is VPLL
- * itself or an integer division of it, with no fractional divider.
+ * itself or an integer division of it, with no fractional divider. Each
+ * entry keeps the VCO (24 MHz / refdiv * fbdiv) in 800..3200 MHz; the 27 MHz
+ * entry differs from the one of rk3399_pll_rates (VCO 648 MHz) for that.
+ * The other children of VPLL (aclk_vop0_pre/aclk_vop1_pre and the
+ * clk_vop0_pwm/clk_vop1_pwm muxes) follow each change of the VPLL rate, so a
+ * board must keep anything it uses off VPLL.
  */
 static struct rockchip_pll_rate_table rk3399_vpll_rates[] = {
 	/* _mhz, _refdiv, _fbdiv, _postdiv1, _postdiv2, _dsmpd, _frac */
@@ -168,7 +173,7 @@ static struct rockchip_pll_rate_table rk3399_vpll_rates[] = {
 	RK3036_PLL_RATE(  54000000, 1, 54, 6, 4, 1, 0),
 	RK3036_PLL_RATE(  49500000, 2, 99, 6, 4, 1, 0),
 	RK3036_PLL_RATE(  40000000, 1, 70, 7, 6, 1, 0),
-	RK3036_PLL_RATE(  27000000, 1, 27, 6, 4, 1, 0),
+	RK3036_PLL_RATE(  27000000, 2, 81, 6, 6, 1, 0),
 	RK3036_PLL_RATE(  25200000, 4, 147, 7, 5, 1, 0),
 	{ /* sentinel */ },
 };
