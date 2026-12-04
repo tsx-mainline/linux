@@ -14,6 +14,25 @@
 	compatible = "crestron,uc-p10", "rockchip,rk3399";
 
 	/*
+	 * DisplayPort audio. The SPDIF controller feeds the SPDIF receiver of
+	 * cdn-dp inside the SoC, as on the RK3399 Chromebooks. DAI 1 of the
+	 * cdn-dp HDMI codec is its SPDIF DAI (DAI 0 is I2S). This card is
+	 * separate from the panel card (I2S0) and the Bluetooth SCO card (I2S1).
+	 */
+	dp-sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "DisplayPort";
+
+		simple-audio-card,cpu {
+			sound-dai = <&spdif>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&cdn_dp 1>;
+		};
+	};
+
+	/*
 	 * The PoE front end: the PSE detection lines PSE_DET1 and PSE_DET2
 	 * (both low: no PSE class detected) and POE_802_3AT (low: 802.3at),
 	 * with the pull-ups of the pinctrl hog of the board dtsi, and
@@ -114,7 +133,8 @@
  * VOPB keeps VPLL, and VPLL drives nothing else: dclk_vop0_div sets VPLL
  * for each DP mode (clk-rk3399.c). The aclk of both VOPs comes from CPLL.
  * U-Boot scans its logo out of VOPB, so VOPB keeps the logo memory and its
- * IOMMU map. The DP audio stays off (no sound card).
+ * IOMMU map. The DP audio goes from the SPDIF controller to cdn-dp (the
+ * card "DisplayPort").
  */
 &cdn_dp {
 	phys = <&tcphy0_dp>;
@@ -168,6 +188,17 @@
 			};
 		};
 	};
+};
+
+&spdif {
+	/*
+	 * The SPDIF output goes to cdn-dp inside the SoC, so no pad is muxed.
+	 * The base pin group (GPIO4_C5) is not known to be free on this board,
+	 * and the other group (GPIO3_C0) is the Ethernet PHY reset.
+	 */
+	/delete-property/ pinctrl-0;
+	/delete-property/ pinctrl-names;
+	status = "okay";
 };
 
 &tcphy0 {
