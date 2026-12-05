@@ -972,6 +972,10 @@ static int cdn_dp_audio_apply(struct cdn_dp_device *dp,
 
 	dp->audio_info = new;
 
+	ret = cdn_dp_audio_infoframe_set(dp);
+	if (ret)
+		return ret;
+
 	ret = cdn_dp_audio_config(dp, &dp->audio_info);
 	if (ret)
 		return ret;

@@ -7,10 +7,13 @@
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/delay.h>
+#include <linux/hdmi.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/reset.h>
+#include <linux/unaligned.h>
 
+#include <drm/display/drm_dp.h>
 #include <drm/drm_print.h>
 
 #include "cdn-dp-core.h"
@@ -938,6 +941,49 @@ static void cdn_dp_audio_config_spdif(struct cdn_dp_device *dp)
 
 	clk_prepare_enable(dp->spdif_clk);
 	clk_set_rate(dp->spdif_clk, CDN_DP_SPDIF_CLK);
+}
+
+/*
+ * Send an Audio InfoFrame SDP, as the Rockchip BSP 4.4 kernel does ("support
+ * audio info frame"): an HDMI sink behind a DP-to-HDMI converter gets its
+ * Audio InfoFrame from it. All fields refer to the stream header (coding
+ * type, sample size, sample rate and channel count 0), SDP version 0x12
+ * (header 00 84 1b 48), packet entry 0, sent in active and idle periods.
+ */
+int cdn_dp_audio_infoframe_set(struct cdn_dp_device *dp)
+{
+	struct hdmi_audio_infoframe frame;
+	struct dp_sdp sdp;
+	u8 buf[32];
+	unsigned int i;
+	ssize_t len;
+	int ret;
+
+	ret = hdmi_audio_infoframe_init(&frame);
+	if (ret)
+		return ret;
+
+	len = hdmi_audio_infoframe_pack_for_dp(&frame, &sdp, 0x12);
+	if (len < 0)
+		return len;
+
+	/* The 4 header bytes and 28 data bytes, as 8 words */
+	memcpy(buf, &sdp.sdp_header, sizeof(sdp.sdp_header));
+	memcpy(buf + sizeof(sdp.sdp_header), sdp.db,
+	       sizeof(buf) - sizeof(sdp.sdp_header));
+
+	for (i = 0; i < sizeof(buf); i += 4)
+		writel(get_unaligned_le32(buf + i),
+		       dp->regs + SOURCE_PIF_DATA_WR);
+
+	writel(0, dp->regs + SOURCE_PIF_WR_ADDR);
+	writel(HOST_WR, dp->regs + SOURCE_PIF_WR_REQ);
+	writel(ACTIVE_IDLE_TYPE(1) | TYPE_VALID |
+	       PACKET_TYPE(HDMI_INFOFRAME_TYPE_AUDIO) | PKT_ALLOC_ADDRESS(0),
+	       dp->regs + SOURCE_PIF_PKT_ALLOC_REG);
+	writel(PKT_ALLOC_WR_EN, dp->regs + SOURCE_PIF_PKT_ALLOC_WR_EN);
+
+	return 0;
 }
 
 int cdn_dp_audio_config(struct cdn_dp_device *dp, struct audio_info *audio)
