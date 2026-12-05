@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/delay.h>
 #include <linux/clk.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/mfd/syscon.h>
 #include <linux/regmap.h>
@@ -49,6 +50,19 @@ enum rk_spdif_type {
 
 #define RK3288_GRF_SOC_CON2	0x24c
 
+/*
+ * A CPU latency limit while the controller is active (a stream is open).
+ * On RK3399 a deep idle state (cluster-sleep, exit latency 500 us in the DT)
+ * has been reported to cause short gaps in the SPDIF output with no ALSA
+ * xrun; an SPDIF receiver (here the one in cdn-dp) loses lock at each gap.
+ * 300 us keeps cpu-sleep (250 us) and blocks cluster-sleep. 0 turns it off;
+ * a change applies at the next stream open.
+ */
+static unsigned int cpu_latency_us = 300;
+module_param(cpu_latency_us, uint, 0644);
+MODULE_PARM_DESC(cpu_latency_us,
+		 "CPU latency limit in us while a stream is open (0: none; default 300)");
+
 struct rk_spdif_dev {
 	struct device *dev;
 
@@ -58,11 +72,16 @@ struct rk_spdif_dev {
 	struct snd_dmaengine_dai_dma_data playback_dma_data;
 
 	struct regmap *regmap;
+
+	struct pm_qos_request pm_qos_req;
 };
 
 static int rk_spdif_runtime_suspend(struct device *dev)
 {
 	struct rk_spdif_dev *spdif = dev_get_drvdata(dev);
+
+	if (cpu_latency_qos_request_active(&spdif->pm_qos_req))
+		cpu_latency_qos_remove_request(&spdif->pm_qos_req);
 
 	regcache_cache_only(spdif->regmap, true);
 	clk_disable_unprepare(spdif->mclk);
@@ -97,9 +116,17 @@ static int rk_spdif_runtime_resume(struct device *dev)
 		regcache_cache_only(spdif->regmap, true);
 		clk_disable_unprepare(spdif->mclk);
 		clk_disable_unprepare(spdif->hclk);
+		return ret;
 	}
 
-	return ret;
+	if (cpu_latency_us) {
+		cpu_latency_qos_add_request(&spdif->pm_qos_req, cpu_latency_us);
+		dev_info_once(spdif->dev,
+			      "CPU latency limit %u us while a stream is open\n",
+			      cpu_latency_us);
+	}
+
+	return 0;
 }
 
 static int rk_spdif_hw_params(struct snd_pcm_substream *substream,
