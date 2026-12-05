@@ -106,7 +106,15 @@ struct cdn_dp_device {
 	struct reset_control *dptx_rst;
 	struct reset_control *apb_rst;
 	struct reset_control *core_rst;
+	/*
+	 * audio_info.format is AFMT_UNUSED when no stream is prepared.
+	 * audio_on: the DPTX audio path is programmed from audio_info (and
+	 * holds the SPDIF clock); a block disable clears it.
+	 * audio_mute: the last mute state that the codec asked for.
+	 */
 	struct audio_info audio_info;
+	bool audio_on;
+	bool audio_mute;
 	struct video_info video_info;
 	struct cdn_dp_port *port[MAX_PHY];
 	u8 ports;

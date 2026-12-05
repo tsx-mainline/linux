@@ -30,6 +30,7 @@
 
 static int cdn_dp_switch_port(struct cdn_dp_device *dp, struct cdn_dp_port *prev_port,
 			      struct cdn_dp_port *port);
+static void cdn_dp_audio_reapply(struct cdn_dp_device *dp, const char *why);
 
 static inline struct cdn_dp_bridge *bridge_to_dp_bridge(struct drm_bridge *bridge)
 {
@@ -554,6 +555,18 @@ static int cdn_dp_disable(struct cdn_dp_device *dp)
 	if (!dp->active)
 		return 0;
 
+	/*
+	 * The block loses its audio setup when it is turned off (and the
+	 * enable resets it): stop the audio path while the firmware still
+	 * runs, and release its SPDIF clock. dp->audio_info is kept, so that
+	 * cdn_dp_audio_reapply() can set the path up again for a stream that
+	 * is still prepared.
+	 */
+	if (dp->audio_on) {
+		cdn_dp_audio_stop(dp, &dp->audio_info);
+		dp->audio_on = false;
+	}
+
 	for (i = 0; i < dp->ports; i++)
 		cdn_dp_disable_phy(dp, dp->port[i]);
 
@@ -795,6 +808,8 @@ static void cdn_dp_bridge_atomic_enable(struct drm_bridge *bridge, struct drm_at
 		goto out;
 	}
 
+	cdn_dp_audio_reapply(dp, "enable");
+
 	dp_bridge->enabled = true;
 out:
 	mutex_unlock(&dp->lock);
@@ -937,6 +952,64 @@ static int cdn_dp_parse_dt(struct cdn_dp_device *dp)
 	return 0;
 }
 
+/*
+ * Program the audio path for @audio. A path that is already programmed is
+ * stopped first, so the SPDIF clock enable of cdn_dp_audio_config() is held
+ * once (a stream is prepared again at each ALSA prepare, and the path is set
+ * up again after a block enable or a link retrain). Called with dp->lock
+ * held and the block active.
+ */
+static int cdn_dp_audio_apply(struct cdn_dp_device *dp,
+			      const struct audio_info *audio)
+{
+	struct audio_info new = *audio;
+	int ret;
+
+	if (dp->audio_on) {
+		cdn_dp_audio_stop(dp, &dp->audio_info);
+		dp->audio_on = false;
+	}
+
+	dp->audio_info = new;
+
+	ret = cdn_dp_audio_config(dp, &dp->audio_info);
+	if (ret)
+		return ret;
+
+	dp->audio_on = true;
+	return 0;
+}
+
+/*
+ * A bridge disable turns the block off and the enable resets it, so a
+ * modeset (a mode change, a link retrain) drops the audio setup, while the
+ * ALSA stream keeps running and is not prepared again: no sound until the
+ * stream is reopened. Set the path up again for a prepared stream. Called
+ * with dp->lock held and the block active.
+ */
+static void cdn_dp_audio_reapply(struct cdn_dp_device *dp, const char *why)
+{
+	int ret;
+
+	if (dp->audio_info.format == AFMT_UNUSED)
+		return;
+
+	ret = cdn_dp_audio_apply(dp, &dp->audio_info);
+	if (ret) {
+		dev_err(dp->dev, "audio set-up after %s failed: %d\n", why, ret);
+		return;
+	}
+
+	if (dp->audio_mute)
+		cdn_dp_audio_mute(dp, true);
+
+	dev_info(dp->dev, "audio set up again after %s: %s, %d Hz, %d ch, %d bit%s\n",
+		 why, dp->audio_info.format == AFMT_SPDIF ? "spdif" : "i2s",
+		 dp->audio_info.sample_rate, dp->audio_info.channels,
+		 dp->audio_info.sample_width,
+		 dp->audio_mute ? ", muted" : "");
+}
+
 static int cdn_dp_audio_prepare(struct drm_bridge *bridge,
 				struct drm_connector *connector,
 				struct hdmi_codec_daifmt *daifmt,
@@ -969,9 +1042,9 @@ static int cdn_dp_audio_prepare(struct drm_bridge *bridge,
 		goto out;
 	}
 
-	ret = cdn_dp_audio_config(dp, &audio);
-	if (!ret)
-		dp->audio_info = audio;
+	ret = cdn_dp_audio_apply(dp, &audio);
+	if (ret)
+		dp->audio_info.format = AFMT_UNUSED;
 
 out:
 	mutex_unlock(&dp->lock);
@@ -982,16 +1055,13 @@ static void cdn_dp_audio_shutdown(struct drm_bridge *bridge,
 				  struct drm_connector *connector)
 {
 	struct cdn_dp_device *dp = bridge_to_dp(bridge);
-	int ret;
 
 	mutex_lock(&dp->lock);
-	if (!dp->active)
-		goto out;
-
-	ret = cdn_dp_audio_stop(dp, &dp->audio_info);
-	if (!ret)
-		dp->audio_info.format = AFMT_UNUSED;
-out:
+	/* A block disable has already stopped the path (audio_on false) */
+	if (dp->active && dp->audio_on)
+		cdn_dp_audio_stop(dp, &dp->audio_info);
+	dp->audio_on = false;
+	dp->audio_info.format = AFMT_UNUSED;
 	mutex_unlock(&dp->lock);
 }
 
@@ -1003,6 +1073,7 @@ static int cdn_dp_audio_mute_stream(struct drm_bridge *bridge,
 	int ret;
 
 	mutex_lock(&dp->lock);
+	dp->audio_mute = enable;
 	if (!dp->active) {
 		ret = -ENODEV;
 		goto out;
@@ -1142,8 +1213,11 @@ static void cdn_dp_pd_event_work(struct work_struct *work)
 			if (ret) {
 				dp->connected = false;
 				DRM_DEV_ERROR(dp->dev, "Failed to configure video: %d\n", ret);
+				goto out;
 			}
 		}
+
+		cdn_dp_audio_reapply(dp, "link retrain");
 	}
 
 out:
@@ -1436,6 +1510,7 @@ static int cdn_dp_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	dp->dev = dev;
+	dp->audio_info.format = AFMT_UNUSED;
 
 	match = of_match_node(cdn_dp_dt_ids, pdev->dev.of_node);
 	dp_data = (struct cdn_dp_data *)match->data;

@@ -795,11 +795,13 @@ int cdn_dp_audio_stop(struct cdn_dp_device *dp, struct audio_info *audio)
 {
 	int ret;
 
+	/*
+	 * Reset the audio path and release the SPDIF clock even if the
+	 * firmware does not take the write: the block may be turned off next.
+	 */
 	ret = cdn_dp_reg_write(dp, AUDIO_PACK_CONTROL, 0);
-	if (ret) {
+	if (ret)
 		DRM_DEV_ERROR(dp->dev, "audio stop failed: %d\n", ret);
-		return ret;
-	}
 
 	writel(0, dp->regs + SPDIF_CTRL_ADDR);
 
@@ -821,7 +823,7 @@ int cdn_dp_audio_stop(struct cdn_dp_device *dp, struct audio_info *audio)
 	if (audio->format == AFMT_SPDIF)
 		clk_disable_unprepare(dp->spdif_clk);
 
-	return 0;
+	return ret;
 }
 
 int cdn_dp_audio_mute(struct cdn_dp_device *dp, bool enable)
@@ -962,6 +964,9 @@ int cdn_dp_audio_config(struct cdn_dp_device *dp, struct audio_info *audio)
 		cdn_dp_audio_config_spdif(dp);
 
 	ret = cdn_dp_reg_write(dp, AUDIO_PACK_CONTROL, AUDIO_PACK_EN);
+	/* Only a configured path holds the SPDIF clock: see cdn_dp_audio_stop() */
+	if (ret && audio->format == AFMT_SPDIF)
+		clk_disable_unprepare(dp->spdif_clk);
 
 err_audio_config:
 	if (ret)
