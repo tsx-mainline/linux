@@ -287,6 +287,16 @@ cdn_dp_bridge_edid_read(struct drm_bridge *bridge, struct drm_connector *connect
 
 	mutex_lock(&dp->lock);
 
+	/*
+	 * After a disable the block has no clocks and may have no power, but
+	 * dp->connected stays true, so a probe still asks for the EDID. A
+	 * mailbox access then stalls the bus. Give the EDID of the last read.
+	 */
+	if (!dp->active) {
+		dev_dbg(dp->dev, "not active: EDID from the cache\n");
+		goto get_cache;
+	}
+
 	/* More than one port is available */
 	if (dp->bridge_count > 1 && !port->phy_enabled) {
 		for (i = 0; i < dp->bridge_count; i++) {
