@@ -22,6 +22,13 @@
 	dp-sound {
 		compatible = "simple-audio-card";
 		simple-audio-card,name = "DisplayPort";
+		/*
+		 * Nothing else sets the SPDIF mclk (clk_spdif): its mux can be
+		 * left on clkin_i2s, which has no rate. The SPDIF driver divides
+		 * mclk down to 128 x fs, so 256 x fs gives a divider of 2 at 32,
+		 * 44.1 and 48 kHz (clk_spdif_frac from 800 MHz).
+		 */
+		simple-audio-card,mclk-fs = <256>;
 
 		simple-audio-card,cpu {
 			sound-dai = <&spdif>;
