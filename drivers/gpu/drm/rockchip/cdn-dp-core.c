@@ -1051,6 +1051,11 @@ static int cdn_dp_audio_prepare(struct drm_bridge *bridge,
 	ret = cdn_dp_audio_apply(dp, &audio);
 	if (ret)
 		dp->audio_info.format = AFMT_UNUSED;
+	else
+		dev_info(dp->dev, "audio set up: %s, %d Hz, %d ch (CC %d, CA 0x%02x), %d bit\n",
+			 audio.format == AFMT_SPDIF ? "spdif" : "i2s",
+			 audio.sample_rate, audio.channels, audio.cea.channels,
+			 audio.cea.channel_allocation, audio.sample_width);
 
 out:
 	mutex_unlock(&dp->lock);

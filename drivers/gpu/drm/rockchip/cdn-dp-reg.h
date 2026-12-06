@@ -394,6 +394,7 @@
 #define SAMPLING_FREQ(x)			(((x) & 0xf) << 16)
 #define ORIGINAL_SAMP_FREQ(x)			(((x) & 0xf) << 24)
 #define SYNC_WR_TO_CH_ZERO			BIT(1)
+#define FIFO_DISABLE_PORT3			BIT(4)
 #define I2S_DEC_START				BIT(1)
 #define AUDIO_SW_RST				BIT(0)
 #define SMPL2PKT_EN				BIT(1)

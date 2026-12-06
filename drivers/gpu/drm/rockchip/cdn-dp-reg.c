@@ -844,25 +844,35 @@ static void cdn_dp_audio_config_i2s(struct cdn_dp_device *dp,
 				    struct audio_info *audio)
 {
 	int sub_pckt_num = 1, i2s_port_en_val = 0xf, i;
+	int channels = audio->channels;
+	u32 fifo = SYNC_WR_TO_CH_ZERO;
 	u32 val;
 
-	if (audio->channels == 2) {
+	if (channels == 2) {
 		if (dp->max_lanes == 1)
 			sub_pckt_num = 2;
 		else
 			sub_pckt_num = 4;
 
 		i2s_port_en_val = 1;
-	} else if (audio->channels == 4) {
+	} else if (channels == 4) {
 		i2s_port_en_val = 3;
+	} else if (channels == 6) {
+		/*
+		 * The block takes 2, 4 or 8 channels: send 6 as 8 with the
+		 * fourth I2S port (channels 7 and 8) off, as the Cadence
+		 * MHDP audio code of NXP's i.MX8 kernel does.
+		 */
+		channels = 8;
+		fifo |= FIFO_DISABLE_PORT3;
 	}
 
 	writel(0x0, dp->regs + SPDIF_CTRL_ADDR);
 
-	writel(SYNC_WR_TO_CH_ZERO, dp->regs + FIFO_CNTL);
+	writel(fifo, dp->regs + FIFO_CNTL);
 
-	val = MAX_NUM_CH(audio->channels);
-	val |= NUM_OF_I2S_PORTS(audio->channels);
+	val = MAX_NUM_CH(channels);
+	val |= NUM_OF_I2S_PORTS(channels);
 	val |= AUDIO_TYPE_LPCM;
 	val |= CFG_SUB_PCKT_NUM(sub_pckt_num);
 	writel(val, dp->regs + SMPL2PKT_CNFG);
@@ -874,12 +884,12 @@ static void cdn_dp_audio_config_i2s(struct cdn_dp_device *dp,
 	else
 		val = 2 << 9;
 
-	val |= AUDIO_CH_NUM(audio->channels);
+	val |= AUDIO_CH_NUM(channels);
 	val |= I2S_DEC_PORT_EN(i2s_port_en_val);
 	val |= TRANS_SMPL_WIDTH_32;
 	writel(val, dp->regs + AUDIO_SRC_CNFG);
 
-	for (i = 0; i < (audio->channels + 1) / 2; i++) {
+	for (i = 0; i < (channels + 1) / 2; i++) {
 		if (audio->sample_width == 16)
 			val = (0x02 << 8) | (0x02 << 20);
 		else if (audio->sample_width == 24)
