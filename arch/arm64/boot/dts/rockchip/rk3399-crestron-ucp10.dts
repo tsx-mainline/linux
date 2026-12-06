@@ -14,28 +14,32 @@
 	compatible = "crestron,uc-p10", "rockchip,rk3399";
 
 	/*
-	 * DisplayPort audio. The SPDIF controller feeds the SPDIF receiver of
-	 * cdn-dp inside the SoC, as on the RK3399 Chromebooks. DAI 1 of the
-	 * cdn-dp HDMI codec is its SPDIF DAI (DAI 0 is I2S). This card is
+	 * DisplayPort audio. I2S2, the 8-channel I2S controller of the RK3399
+	 * that has no pads and feeds the HDMI and DP blocks inside the SoC,
+	 * drives the I2S input of cdn-dp (DAI 0 of its HDMI codec; DAI 1 is
+	 * SPDIF), as the Rockchip BSP does (its hdmi-dp-sound card). SPDIF
+	 * takes two channels only; I2S2 takes 2, 4, 6 or 8 channels of LPCM on
+	 * up to four data lines, so a receiver gets 5.1 and 7.1. This card is
 	 * separate from the panel card (I2S0) and the Bluetooth SCO card (I2S1).
 	 */
 	dp-sound {
 		compatible = "simple-audio-card";
 		simple-audio-card,name = "DisplayPort";
+		simple-audio-card,format = "i2s";
 		/*
-		 * Nothing else sets the SPDIF mclk (clk_spdif): its mux can be
-		 * left on clkin_i2s, which has no rate. The SPDIF driver divides
-		 * mclk down to 128 x fs, so 256 x fs gives a divider of 2 at 32,
-		 * 44.1 and 48 kHz (clk_spdif_frac from 800 MHz).
+		 * I2S2 is the bit and frame clock provider (cdn-dp has no
+		 * clock output). Nothing else sets the I2S2 mclk (clk_i2s2):
+		 * 256 x fs gives 12.288 MHz at 48 kHz from clk_i2s2_frac,
+		 * and a bit clock divider of 4 (64 x fs).
 		 */
 		simple-audio-card,mclk-fs = <256>;
 
 		simple-audio-card,cpu {
-			sound-dai = <&spdif>;
+			sound-dai = <&i2s2>;
 		};
 
 		simple-audio-card,codec {
-			sound-dai = <&cdn_dp 1>;
+			sound-dai = <&cdn_dp 0>;
 		};
 	};
 
@@ -140,8 +144,8 @@
  * VOPB keeps VPLL, and VPLL drives nothing else: dclk_vop0_div sets VPLL
  * for each DP mode (clk-rk3399.c). The aclk of both VOPs comes from CPLL.
  * U-Boot scans its logo out of VOPB, so VOPB keeps the logo memory and its
- * IOMMU map. The DP audio goes from the SPDIF controller to cdn-dp (the
- * card "DisplayPort").
+ * IOMMU map. The DP audio goes from I2S2 to cdn-dp (the card
+ * "DisplayPort").
  */
 &cdn_dp {
 	phys = <&tcphy0_dp>;
@@ -197,15 +201,26 @@
 	};
 };
 
+&i2s2 {
+	/*
+	 * Internal to the SoC: no pinctrl. No rockchip,grf either: the I2S
+	 * driver's GRF write sets the I2S0 pad directions, which belong to the
+	 * panel card. Up to 8 playback channels (the driver default).
+	 */
+	rockchip,playback-channels = <8>;
+	status = "okay";
+};
+
 &spdif {
 	/*
-	 * The SPDIF output goes to cdn-dp inside the SoC, so no pad is muxed.
-	 * The base pin group (GPIO4_C5) is not known to be free on this board,
-	 * and the other group (GPIO3_C0) is the Ethernet PHY reset.
+	 * Not used: the DisplayPort card takes I2S2. If it is turned on again,
+	 * no pad is muxed: the base pin group (GPIO4_C5) is not known to be
+	 * free on this board, and the other group (GPIO3_C0) is the Ethernet
+	 * PHY reset.
 	 */
 	/delete-property/ pinctrl-0;
 	/delete-property/ pinctrl-names;
-	status = "okay";
+	status = "disabled";
 };
 
 &tcphy0 {
