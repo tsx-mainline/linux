@@ -946,22 +946,28 @@ static void cdn_dp_audio_config_spdif(struct cdn_dp_device *dp)
 /*
  * Send an Audio InfoFrame SDP, as the Rockchip BSP 4.4 kernel does ("support
  * audio info frame"): an HDMI sink behind a DP-to-HDMI converter gets its
- * Audio InfoFrame from it. All fields refer to the stream header (coding
- * type, sample size, sample rate and channel count 0), SDP version 0x12
- * (header 00 84 1b 48), packet entry 0, sent in active and idle periods.
+ * Audio InfoFrame from it. The frame is the one that the HDMI codec made for
+ * the stream: the channel count and the speaker allocation (CA) that it chose
+ * from the sink's ELD, so that a receiver maps 5.1 and 7.1 LPCM to its
+ * speakers; coding type, sample size and sample rate refer to the stream
+ * header. SDP version 0x12 (header 00 84 1b 48), packet entry 0, sent in
+ * active and idle periods.
  */
 int cdn_dp_audio_infoframe_set(struct cdn_dp_device *dp)
 {
-	struct hdmi_audio_infoframe frame;
+	struct hdmi_audio_infoframe frame = dp->audio_info.cea;
 	struct dp_sdp sdp;
 	u8 buf[32];
 	unsigned int i;
 	ssize_t len;
 	int ret;
 
-	ret = hdmi_audio_infoframe_init(&frame);
-	if (ret)
-		return ret;
+	/* No frame from the codec (no stream prepared yet): a plain one */
+	if (frame.type != HDMI_INFOFRAME_TYPE_AUDIO) {
+		ret = hdmi_audio_infoframe_init(&frame);
+		if (ret)
+			return ret;
+	}
 
 	len = hdmi_audio_infoframe_pack_for_dp(&frame, &sdp, 0x12);
 	if (len < 0)

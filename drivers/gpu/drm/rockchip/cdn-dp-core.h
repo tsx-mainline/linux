@@ -28,6 +28,8 @@ struct audio_info {
 	int sample_rate;
 	int channels;
 	int sample_width;
+	/* The Audio InfoFrame of the stream, from the HDMI codec */
+	struct hdmi_audio_infoframe cea;
 };
 
 enum vic_pxl_encoding_format {

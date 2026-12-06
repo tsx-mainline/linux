@@ -1007,9 +1007,10 @@ static void cdn_dp_audio_reapply(struct cdn_dp_device *dp, const char *why)
 	if (dp->audio_mute)
 		cdn_dp_audio_mute(dp, true);
 
-	dev_info(dp->dev, "audio set up again after %s: %s, %d Hz, %d ch, %d bit%s\n",
+	dev_info(dp->dev, "audio set up again after %s: %s, %d Hz, %d ch (CA 0x%02x), %d bit%s\n",
 		 why, dp->audio_info.format == AFMT_SPDIF ? "spdif" : "i2s",
 		 dp->audio_info.sample_rate, dp->audio_info.channels,
+		 dp->audio_info.cea.channel_allocation,
 		 dp->audio_info.sample_width,
 		 dp->audio_mute ? ", muted" : "");
 }
@@ -1024,6 +1025,7 @@ static int cdn_dp_audio_prepare(struct drm_bridge *bridge,
 		.sample_width = params->sample_width,
 		.sample_rate = params->sample_rate,
 		.channels = params->channels,
+		.cea = params->cea,
 	};
 	int ret;
 
@@ -1283,6 +1285,12 @@ static int cdn_bridge_add(struct device *dev,
 	bridge->type = DRM_MODE_CONNECTOR_DisplayPort;
 	bridge->hdmi_audio_dev = dp->dev;
 	bridge->hdmi_audio_max_i2s_playback_channels = 8;
+	/*
+	 * cdn_dp_audio_config_i2s() sets the channel status word length for
+	 * 16 and 24 bit samples only
+	 */
+	bridge->hdmi_audio_i2s_formats = SNDRV_PCM_FMTBIT_S16_LE |
+					 SNDRV_PCM_FMTBIT_S24_LE;
 	bridge->hdmi_audio_spdif_playback = 1;
 	bridge->hdmi_audio_dai_port = -1;
 
