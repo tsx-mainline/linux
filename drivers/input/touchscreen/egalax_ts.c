@@ -26,6 +26,7 @@
 #include <linux/string_choices.h>
 #include <linux/bitops.h>
 #include <linux/input/mt.h>
+#include <linux/input/touch-overlay.h>
 
 /*
  * Mouse Mode: some panel may configure the controller to mouse mode,
@@ -60,7 +61,39 @@
 struct egalax_ts {
 	struct i2c_client		*client;
 	struct input_dev		*input_dev;
+	struct list_head		touch_overlay_list;
 };
+
+/*
+ * Report one contact through the touch-overlay helpers. The controller
+ * reports one contact per message, so a lifted contact releases its key
+ * here and not in touch_overlay_sync_frame(): a position outside of all
+ * segments releases a key that this contact holds.
+ */
+static void egalax_ts_report_overlay(struct egalax_ts *ts, int id, bool down,
+				     int x, int y)
+{
+	struct input_dev *input_dev = ts->input_dev;
+	struct input_mt_pos pos = { .x = x, .y = y };
+
+	if (!down) {
+		pos.x = -1;
+		pos.y = -1;
+	}
+
+	if (touch_overlay_process_contact(&ts->touch_overlay_list, input_dev,
+					  &pos, id) || !down) {
+		/* key contact, lifted contact or contact off the touchscreen */
+		input_mt_slot(input_dev, id);
+		input_mt_report_slot_state(input_dev, MT_TOOL_FINGER, false);
+		return;
+	}
+
+	input_mt_slot(input_dev, id);
+	input_mt_report_slot_state(input_dev, MT_TOOL_FINGER, true);
+	input_report_abs(input_dev, ABS_MT_POSITION_X, pos.x);
+	input_report_abs(input_dev, ABS_MT_POSITION_Y, pos.y);
+}
 
 static irqreturn_t egalax_ts_interrupt(int irq, void *dev_id)
 {
@@ -96,6 +129,14 @@ static irqreturn_t egalax_ts_interrupt(int irq, void *dev_id)
 
 	if (!valid || id > MAX_SUPPORT_POINTS) {
 		dev_dbg(&client->dev, "point invalid\n");
+		return IRQ_HANDLED;
+	}
+
+	if (!list_empty(&ts->touch_overlay_list)) {
+		if (id < MAX_SUPPORT_POINTS)
+			egalax_ts_report_overlay(ts, id, down, x, y);
+		input_mt_report_pointer_emulation(input_dev, true);
+		input_sync(input_dev);
 		return IRQ_HANDLED;
 	}
 
@@ -182,6 +223,7 @@ static int egalax_ts_probe(struct i2c_client *client)
 {
 	struct egalax_ts *ts;
 	struct input_dev *input_dev;
+	u16 max_x = EGALAX_MAX_X, max_y = EGALAX_MAX_Y;
 	int error;
 
 	ts = devm_kzalloc(&client->dev, sizeof(struct egalax_ts), GFP_KERNEL);
@@ -221,12 +263,21 @@ static int egalax_ts_probe(struct i2c_client *client)
 	__set_bit(EV_KEY, input_dev->evbit);
 	__set_bit(BTN_TOUCH, input_dev->keybit);
 
-	input_set_abs_params(input_dev, ABS_X, 0, EGALAX_MAX_X, 0, 0);
-	input_set_abs_params(input_dev, ABS_Y, 0, EGALAX_MAX_Y, 0, 0);
-	input_set_abs_params(input_dev,
-			     ABS_MT_POSITION_X, 0, EGALAX_MAX_X, 0, 0);
-	input_set_abs_params(input_dev,
-			     ABS_MT_POSITION_Y, 0, EGALAX_MAX_Y, 0, 0);
+	/* map overlay keys and the touchscreen area if defined */
+	INIT_LIST_HEAD(&ts->touch_overlay_list);
+	error = touch_overlay_map(&ts->touch_overlay_list, input_dev);
+	if (error)
+		return dev_err_probe(&client->dev, error,
+				     "failed to map the touch overlay\n");
+
+	if (touch_overlay_mapped_touchscreen(&ts->touch_overlay_list))
+		touch_overlay_get_touchscreen_abs(&ts->touch_overlay_list,
+						  &max_x, &max_y);
+
+	input_set_abs_params(input_dev, ABS_X, 0, max_x, 0, 0);
+	input_set_abs_params(input_dev, ABS_Y, 0, max_y, 0, 0);
+	input_set_abs_params(input_dev, ABS_MT_POSITION_X, 0, max_x, 0, 0);
+	input_set_abs_params(input_dev, ABS_MT_POSITION_Y, 0, max_y, 0, 0);
 	input_mt_init_slots(input_dev, MAX_SUPPORT_POINTS, 0);
 
 	error = devm_request_threaded_irq(&client->dev, client->irq,
