@@ -43,6 +43,7 @@ properties:
   touchscreen-inverted-x: true
   touchscreen-inverted-y: true
   touchscreen-swapped-x-y: true
+  touch-overlay: true
 
 required:
   - compatible
