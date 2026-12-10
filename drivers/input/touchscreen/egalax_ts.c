@@ -144,6 +144,28 @@ static int egalax_wake_up_device(struct i2c_client *client)
 	return 0;
 }
 
+/*
+ * Reset the controller if the board connects its reset line: assert the
+ * reset for 8 ms, then give the controller 50 ms to start.
+ */
+static int egalax_reset_device(struct i2c_client *client)
+{
+	struct gpio_desc *reset;
+
+	reset = devm_gpiod_get_optional(&client->dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(reset))
+		return dev_err_probe(&client->dev, PTR_ERR(reset),
+				     "failed to request reset gpio\n");
+
+	if (reset) {
+		usleep_range(8000, 10000);
+		gpiod_set_value_cansleep(reset, 0);
+		msleep(50);
+	}
+
+	return 0;
+}
+
 static int egalax_firmware_version(struct i2c_client *client)
 {
 	static const u8 cmd[MAX_I2C_DATA_LEN] = { 0x03, 0x03, 0xa, 0x01, 0x41 };
@@ -176,6 +198,10 @@ static int egalax_ts_probe(struct i2c_client *client)
 
 	ts->client = client;
 	ts->input_dev = input_dev;
+
+	error = egalax_reset_device(client);
+	if (error)
+		return error;
 
 	/* controller may be in sleep, wake it up. */
 	error = egalax_wake_up_device(client);
