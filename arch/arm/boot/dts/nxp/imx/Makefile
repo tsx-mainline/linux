@@ -38,6 +38,7 @@ dtb-$(CONFIG_SOC_IMX51) += \
 dtb-$(CONFIG_SOC_IMX53) += \
 	imx53-ard.dtb \
 	imx53-crestron-tss752.dtb \
+	imx53-crestron-tsw1050.dtb \
 	imx53-cx9020.dtb \
 	imx53-kp-ddc.dtb \
 	imx53-kp-hsc.dtb \

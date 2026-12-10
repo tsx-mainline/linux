@@ -1,0 +1,921 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Crestron TSW-1050 (xx50 family).
+ *
+ * The board is a variant of the Freescale i.MX53 SMD reference design
+ * (imx53-smd.dts). The vendor Android kernel 3.0.15 has a "TSW1050" board
+ * path (product ID 0x2f). The values below come from that kernel binary:
+ * the pad tables, the gpio_request calls, the I2C board info, the platform
+ * data and the mode table. The panel itself runs another operating system
+ * with the same driver set (DA9053, FEC, AIC3204 codec, ISL29023 light
+ * sensor, PWM backlight, 5 keys). That driver set is a cross-check only.
+ * Tags in the comments:
+ *   DECODED  read directly from the vendor kernel code or data
+ *   LIKELY   a strong inference
+ *   GUESS    not checked, test on the panel
+ *   TESTED   checked on the panel
+ *
+ * Pads with the value 0x80000000 keep the pad control value that the
+ * reset, the boot ROM or U-Boot left. The vendor kernel also set no pad
+ * control for these pads. The pads of the SD card, the Ethernet and the
+ * I2C buses have explicit values here, so they do not depend on U-Boot.
+ *
+ * U-Boot starts the kernel from a legacy uImage with ATAGs, as the stock
+ * U-Boot of the TSS-752 does. The DTB is appended to the zImage
+ * (CONFIG_ARM_APPENDED_DTB) and the decompressor merges the ATAG memory
+ * banks into it (CONFIG_ARM_ATAG_DTB_COMPAT).
+ */
+
+/dts-v1/;
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pwm/pwm.h>
+#include <dt-bindings/sound/fsl-imx-audmux.h>
+#include "imx53.dtsi"
+
+/ {
+	model = "Crestron TSW-1050";
+	compatible = "crestron,tsw1050", "fsl,imx53";
+
+	/* No UART access on this panel is known, so no stdout-path. */
+	chosen {
+	};
+
+	/*
+	 * Two chip selects of 512 MiB each, CSD0 at 0x70000000 and CSD1 at
+	 * 0xb0000000 (DECODED from the DDR setup table of the boot image on
+	 * the card: ESDCTL enables both chip selects, 14 row bits, 10 column
+	 * bits, 8 banks, 32 bit). This is the same geometry as on the
+	 * TSS-752, which runs with 1 GiB (TESTED on the TSS-752). The ATAGs
+	 * replace it.
+	 */
+	memory@70000000 {
+		device_type = "memory";
+		reg = <0x70000000 0x20000000>,
+		      <0xb0000000 0x20000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Kernel log for the next boot after a crash or a watchdog
+		 * reset. The top MiB of bank 0, as on the TSS-752. U-Boot
+		 * moves itself to the top of bank 0, so it can overwrite this
+		 * area before the next kernel starts (LIKELY).
+		 */
+		ramoops@8ff00000 {
+			compatible = "ramoops";
+			reg = <0x8ff00000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x20000>;
+			ecc-size = <16>;
+		};
+	};
+
+	/*
+	 * Panel supply, "disp1-power-3V3" on GPIO1_14, active high (DECODED).
+	 * The vendor waits 20 ms after it turns on the supply (DECODED).
+	 */
+	reg_lcd_3v3: regulator-lcd-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "disp1-power-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio1 14 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+	};
+
+	/*
+	 * "fec_pwr_on" on GPIO1_2, high = on (DECODED from three places: the
+	 * stock boot loader of this panel drives it high before it uses the
+	 * FEC and waits 25 ms. The stock TSS-752 U-Boot drives it low for
+	 * 100 ms, then high for 100 ms, then pulses the PHY reset. The vendor
+	 * Android kernel names GPIO1_2 "fec_pwr_on"). What it powers is not
+	 * known (GUESS: the 50 MHz RMII reference to the MAC, because MDIO
+	 * and the link work without it, but no frames pass). The FEC driver
+	 * turns on this supply before the PHY reset.
+	 */
+	reg_fec_pwr: regulator-fec-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "fec-pwr-on";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_fec_pwr>;
+		gpio = <&gpio1 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <100000>;
+	};
+
+	/*
+	 * The vendor backlight driver sets three GPIOs in this order
+	 * (DECODED): "disp1-bklt_en_3v3" GPIO1_13 high, wait 20 ms,
+	 * "vled_en_3v3" GPIO2_12 high, wait 200 ms, "vled_sig_en" GPIO7_10
+	 * low, wait 20 ms. The first two are supplies of the LED driver
+	 * (LIKELY). The chain of two regulators keeps the vendor order.
+	 */
+	reg_bklt_en: regulator-bklt-en {
+		compatible = "regulator-fixed";
+		regulator-name = "disp1-bklt-en-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio1 13 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+	};
+
+	reg_vled: regulator-vled {
+		compatible = "regulator-fixed";
+		regulator-name = "vled-en-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio2 12 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+		vin-supply = <&reg_bklt_en>;
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_backlight>;
+		/*
+		 * PWM2, 50000 ns (20 kHz), DECODED. The vendor backlight data
+		 * has the same "no inversion" flag as on the TSS-752 (DECODED).
+		 * The TSS-752 works with PWM_POLARITY_INVERTED (TESTED on the
+		 * TSS-752), so the same here (LIKELY). If the brightness goes
+		 * the wrong way, remove the flag.
+		 */
+		pwms = <&pwm2 0 50000 PWM_POLARITY_INVERTED>;
+		brightness-levels = <0 255>;
+		num-interpolated-steps = <255>;
+		/* Vendor default 204 of 255 (DECODED). */
+		default-brightness-level = <204>;
+		power-supply = <&reg_vled>;
+		/* "vled_sig_en" on GPIO7_10, low = on (DECODED values, LIKELY use). */
+		enable-gpios = <&gpio7 10 GPIO_ACTIVE_LOW>;
+	};
+
+	panel: panel {
+		/*
+		 * 10.1 inch WXGA LVDS panel, model not known. The vendor
+		 * driver data gives "ldb", "spwg" and RGB24 (DECODED), so the
+		 * data mapping is VESA (SPWG) 24 bit.
+		 */
+		compatible = "panel-lvds";
+		data-mapping = "vesa-24";
+		/* 217 x 136 mm in the vendor display data (DECODED value, LIKELY meaning). */
+		width-mm = <217>;
+		height-mm = <136>;
+		power-supply = <&reg_lcd_3v3>;
+		backlight = <&backlight>;
+		/*
+		 * "lcd_buff_en_2v775" on GPIO5_15, low = on (DECODED). The
+		 * vendor waits 200 ms after it, before the backlight. The
+		 * backlight regulators add 220 ms here.
+		 */
+		enable-gpios = <&gpio5 15 GPIO_ACTIVE_LOW>;
+
+		/*
+		 * Vendor mode "TSW1050-WXGA" (DECODED): 1280x800 at 60 Hz,
+		 * pixel clock 14063 ps, left margin 80, right margin 48,
+		 * hsync 32, upper margin 14, lower margin 3, vsync 6.
+		 */
+		panel-timing {
+			clock-frequency = <71108000>;
+			hactive = <1280>;
+			vactive = <800>;
+			hback-porch = <80>;
+			hfront-porch = <48>;
+			hsync-len = <32>;
+			vback-porch = <14>;
+			vfront-porch = <3>;
+			vsync-len = <6>;
+			/*
+			 * Sync flags 0 in the vendor mode: active low (DECODED).
+			 * DE high (LIKELY).
+			 */
+			hsync-active = <0>;
+			vsync-active = <0>;
+			de-active = <1>;
+		};
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&lvds0_out>;
+			};
+		};
+	};
+
+	/* Codec IO supply (GUESS: 3.3 V, as on the TSS-752). */
+	reg_codec_iov: regulator-codec-iov {
+		compatible = "regulator-fixed";
+		regulator-name = "codec-iov";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * Codec LDOIN (LIKELY 1.8 V, as on the TSS-752). With LDOIN and no
+	 * AVDD supply, the driver turns on the internal AVDD LDO.
+	 */
+	reg_codec_ldoin: regulator-codec-ldoin {
+		compatible = "regulator-fixed";
+		regulator-name = "codec-ldoin";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * Speaker amplifier. "amp_sd_n" on GPIO7_3, high = on (DECODED: the
+	 * codec platform data of this board path). The vendor keeps it low
+	 * at boot (DECODED). The 100 ms delay is the TSS-752 value against
+	 * the pop (GUESS for this board).
+	 */
+	speaker_amp: audio-amplifier {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&gpio7 3 GPIO_ACTIVE_HIGH>;
+		enable-delay-ms = <100>;
+		sound-name-prefix = "Speaker Amp";
+	};
+
+	/*
+	 * The vendor codec driver is the same for all products, so the
+	 * speaker route is the one of the TSS-752 (LIKELY). The vendor codec
+	 * setup of the TSW products ("#VERSION=1.05") selects a digital
+	 * microphone on the DMIC input, as on the TSS-752 (DECODED). The
+	 * board also has a "mic_sel_3v3" GPIO (see the hog of GPIO2_13).
+	 * Playback and capture work, and the panel has one microphone: the
+	 * left and right channels hold the same samples (TESTED).
+	 */
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "tsw1050-aic3204";
+		/* I2S, the codec is the bit clock and frame master (DECODED). */
+		simple-audio-card,format = "i2s";
+		simple-audio-card,bitclock-master = <&codec_dai>;
+		simple-audio-card,frame-master = <&codec_dai>;
+		simple-audio-card,widgets =
+			"Speaker", "Speaker",
+			"Microphone", "Digital Mic";
+		/* MICBIAS from LDOIN is probably the microphone supply (LIKELY). */
+		simple-audio-card,routing =
+			"Speaker Amp INL", "LOL",
+			"Speaker Amp INR", "LOR",
+			"Speaker", "Speaker Amp OUTL",
+			"Speaker", "Speaker Amp OUTR",
+			"DMIC", "Digital Mic",
+			"Digital Mic", "Mic Bias";
+		simple-audio-card,aux-devs = <&speaker_amp>;
+
+		/* SSI2, AUDMUX port 2 to port 5 (DECODED) */
+		simple-audio-card,cpu {
+			sound-dai = <&ssi2>;
+		};
+
+		codec_dai: simple-audio-card,codec {
+			sound-dai = <&codec>;
+		};
+	};
+};
+
+&audmux {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_audmux>;
+	status = "okay";
+
+	/* SSI2 (port 2) is the slave: clock and frame come from port 5 (DECODED). */
+	mux-ssi2 {
+		fsl,audmux-port = <MX51_AUDMUX_PORT2_SSI1>;
+		fsl,port-config = <
+			(IMX_AUDMUX_V2_PTCR_TFSDIR |
+			 IMX_AUDMUX_V2_PTCR_TFSEL(MX51_AUDMUX_PORT5) |
+			 IMX_AUDMUX_V2_PTCR_TCLKDIR |
+			 IMX_AUDMUX_V2_PTCR_TCSEL(MX51_AUDMUX_PORT5) |
+			 IMX_AUDMUX_V2_PTCR_SYN)
+			IMX_AUDMUX_V2_PDCR_RXDSEL(MX51_AUDMUX_PORT5)
+		>;
+	};
+
+	/* Port 5 is the AUD5 pads to the codec (DECODED). */
+	mux-aud5 {
+		fsl,audmux-port = <MX51_AUDMUX_PORT5>;
+		fsl,port-config = <
+			IMX_AUDMUX_V2_PTCR_SYN
+			IMX_AUDMUX_V2_PDCR_RXDSEL(MX51_AUDMUX_PORT2_SSI1)
+		>;
+	};
+};
+
+/*
+ * Codec MCLK: CCM SSI_EXT1 at 24 MHz from the 24 MHz oscillator through
+ * lp_apm and ssi_apm (DECODED, the vendor clock path, the same for all
+ * products). Values as on the TSS-752 (TESTED on the TSS-752).
+ *
+ * LDB: the LVDS serial clock (7 x pixel clock, about 498 MHz) comes from
+ * PLL4. The reset parent of ldb_di0_sel is PLL3, and U-Boot does not
+ * change it. With PLL3 the LDB driver would change the PLL3 rate. So
+ * select PLL4 here.
+ */
+&clks {
+	assigned-clocks = <&clks IMX5_CLK_SSI_APM>,
+			  <&clks IMX5_CLK_SSI_EXT1_SEL>,
+			  <&clks IMX5_CLK_SSI_EXT1_COM_SEL>,
+			  <&clks IMX5_CLK_SSI_EXT1_PRED>,
+			  <&clks IMX5_CLK_SSI_EXT1_PODF>,
+			  <&clks IMX5_CLK_LDB_DI0_SEL>;
+	assigned-clock-parents = <&clks IMX5_CLK_LP_APM>,
+				 <&clks IMX5_CLK_SSI_APM>,
+				 <&clks IMX5_CLK_SSI_EXT1_PODF>,
+				 <0>,
+				 <0>,
+				 <&clks IMX5_CLK_PLL4_SW>;
+	assigned-clock-rates = <0>, <0>, <0>, <24000000>, <24000000>, <0>;
+};
+
+&cpu0 {
+	cpu-supply = <&buck1_reg>;
+	/*
+	 * The vendor operating points of the TSS-752 (DECODED there, TESTED
+	 * on the TSS-752), without 900 MHz and 1 GHz. The speed grade of
+	 * this CPU is not known yet, so the table stops at 800 MHz (GUESS).
+	 * Read the speed grade fuses before 1 GHz goes back in.
+	 */
+	/delete-property/ voltage-tolerance;
+	operating-points = <
+		/* kHz    uV */
+		800000 1100000
+		600000 1100000
+		400000  950000
+		333000  950000
+		167000  900000
+	>;
+};
+
+&ldb {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_lvds0>;
+	status = "okay";
+
+	/*
+	 * LVDS0 pads TX0..TX3 and CLK (DECODED), one channel, 4 data pairs.
+	 * IPU DI0 feeds channel 0 (LIKELY: the vendor LDB data uses IPU 0,
+	 * display 0).
+	 */
+	lvds-channel@0 {
+		reg = <0>;
+		fsl,data-mapping = "spwg";
+		fsl,data-width = <24>;
+		status = "okay";
+
+		port@2 {
+			reg = <2>;
+
+			lvds0_out: endpoint {
+				remote-endpoint = <&panel_in>;
+			};
+		};
+	};
+};
+
+&iomuxc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_hog>;
+
+	pinctrl_hog: hoggrp {
+		fsl,pins = <
+			/* "mic_sel_3v3" (DECODED pin and value, use not known) */
+			MX53_PAD_PATA_DATA13__GPIO2_13		0x80000000
+			/*
+			 * Muxed as GPIO by the vendor, probably the PHY
+			 * interrupt, not used (LIKELY)
+			 */
+			MX53_PAD_PATA_DATA4__GPIO2_4		0x80000000
+			/*
+			 * Speaker amplifier enable. A 100k pull-down keeps the
+			 * amplifier off until its driver loads (as on the
+			 * TSS-752).
+			 */
+			MX53_PAD_PATA_DIOR__GPIO7_3		0x1c4
+		>;
+	};
+
+	pinctrl_audmux: audmuxgrp {
+		fsl,pins = <
+			MX53_PAD_KEY_COL0__AUDMUX_AUD5_TXC	0x80000000
+			MX53_PAD_KEY_ROW0__AUDMUX_AUD5_TXD	0x80000000
+			MX53_PAD_KEY_COL1__AUDMUX_AUD5_TXFS	0x80000000
+			MX53_PAD_KEY_ROW1__AUDMUX_AUD5_RXD	0x80000000
+		>;
+	};
+
+	pinctrl_backlight: backlightgrp {
+		fsl,pins = <
+			MX53_PAD_GPIO_1__PWM2_PWMO		0x80000000
+			MX53_PAD_SD2_DATA2__GPIO1_13		0x80000000
+			MX53_PAD_PATA_DATA12__GPIO2_12		0x80000000
+			MX53_PAD_PATA_CS_1__GPIO7_10		0x80000000
+		>;
+	};
+
+	pinctrl_codec: codecgrp {
+		fsl,pins = <
+			/* MCLK out (DECODED) */
+			MX53_PAD_GPIO_0__CCM_SSI_EXT1_CLK	0x80000000
+			/* Codec reset (DECODED) */
+			MX53_PAD_PATA_DATA10__GPIO2_10		0x80000000
+		>;
+	};
+
+	pinctrl_esdhc1: esdhc1grp {
+		fsl,pins = <
+			MX53_PAD_SD1_DATA0__ESDHC1_DAT0		0x1d5
+			MX53_PAD_SD1_DATA1__ESDHC1_DAT1		0x1d5
+			MX53_PAD_SD1_DATA2__ESDHC1_DAT2		0x1d5
+			MX53_PAD_SD1_DATA3__ESDHC1_DAT3		0x1d5
+			MX53_PAD_SD1_CMD__ESDHC1_CMD		0x1d5
+			MX53_PAD_SD1_CLK__ESDHC1_CLK		0x1d5
+		>;
+	};
+
+	/*
+	 * The FEC pads of the board path (DECODED). The vendor kernel sets no
+	 * pad control. The values are the ones of the Freescale i.MX53 QSB.
+	 * The stock TSS-752 U-Boot writes the same values (DECODED), and the
+	 * FEC of the TSS-752 works with them (TESTED on the TSS-752). The
+	 * stock boot loader of this panel uses 0x100 on the RMII inputs, 0x4
+	 * on the outputs and MDC, and 0x10c on MDIO (DECODED).
+	 */
+	pinctrl_fec: fecgrp {
+		fsl,pins = <
+			MX53_PAD_FEC_MDC__FEC_MDC		0x4
+			MX53_PAD_FEC_MDIO__FEC_MDIO		0x1fc
+			MX53_PAD_FEC_REF_CLK__FEC_TX_CLK	0x180
+			MX53_PAD_FEC_RX_ER__FEC_RX_ER		0x180
+			MX53_PAD_FEC_CRS_DV__FEC_RX_DV		0x180
+			MX53_PAD_FEC_RXD1__FEC_RDATA_1		0x180
+			MX53_PAD_FEC_RXD0__FEC_RDATA_0		0x180
+			MX53_PAD_FEC_TX_EN__FEC_TX_EN		0x4
+			MX53_PAD_FEC_TXD1__FEC_TDATA_1		0x4
+			MX53_PAD_FEC_TXD0__FEC_TDATA_0		0x4
+			/* PHY reset (DECODED) */
+			MX53_PAD_PATA_DA_0__GPIO7_6		0x80000000
+		>;
+	};
+
+	pinctrl_fec_pwr: fecpwrgrp {
+		fsl,pins = <
+			/* Mux and pad value of the stock boot loader (DECODED) */
+			MX53_PAD_GPIO_2__GPIO1_2		0xe4
+		>;
+	};
+
+	/* I2C pads with the vendor values (DECODED). */
+	pinctrl_i2c1: i2c1grp {
+		fsl,pins = <
+			MX53_PAD_CSI0_DAT8__I2C1_SDA		0x400001ed
+			MX53_PAD_CSI0_DAT9__I2C1_SCL		0x400001ed
+		>;
+	};
+
+	pinctrl_i2c2: i2c2grp {
+		fsl,pins = <
+			MX53_PAD_KEY_ROW3__I2C2_SDA		0x400001ed
+			MX53_PAD_KEY_COL3__I2C2_SCL		0x400001ed
+		>;
+	};
+
+	pinctrl_i2c3: i2c3grp {
+		fsl,pins = <
+			MX53_PAD_GPIO_6__I2C3_SDA		0x400001ed
+			MX53_PAD_GPIO_3__I2C3_SCL		0x400001ed
+		>;
+	};
+
+	/* LVDS pads have only a mux setting (DECODED). */
+	pinctrl_lvds0: lvds0grp {
+		fsl,pins = <
+			MX53_PAD_LVDS0_TX3_P__LDB_LVDS0_TX3	0x80000000
+			MX53_PAD_LVDS0_CLK_P__LDB_LVDS0_CLK	0x80000000
+			MX53_PAD_LVDS0_TX2_P__LDB_LVDS0_TX2	0x80000000
+			MX53_PAD_LVDS0_TX1_P__LDB_LVDS0_TX1	0x80000000
+			MX53_PAD_LVDS0_TX0_P__LDB_LVDS0_TX0	0x80000000
+			/* Panel supply and buffer enable (DECODED) */
+			MX53_PAD_SD2_DATA1__GPIO1_14		0x80000000
+			MX53_PAD_DISP0_DAT21__GPIO5_15		0x80000000
+		>;
+	};
+
+	pinctrl_pmic: pmicgrp {
+		fsl,pins = <
+			MX53_PAD_GPIO_16__GPIO7_11		0x80000000
+		>;
+	};
+
+	pinctrl_touch: touchgrp {
+		fsl,pins = <
+			/* "cap_ts_rst_n" (DECODED) */
+			MX53_PAD_EIM_DA3__GPIO3_3		0x80000000
+			/* "cap_ts_int_n" (DECODED) */
+			MX53_PAD_EIM_DA4__GPIO3_4		0x80000000
+		>;
+	};
+
+	pinctrl_uart1: uart1grp {
+		fsl,pins = <
+			MX53_PAD_CSI0_DAT10__UART1_TXD_MUX	0x1c5
+			MX53_PAD_CSI0_DAT11__UART1_RXD_MUX	0x1c5
+		>;
+	};
+
+	pinctrl_wdog1: wdog1grp {
+		fsl,pins = <
+			MX53_PAD_GPIO_9__WDOG1_WDOG_B		0x80000000
+		>;
+	};
+};
+
+&gpio2 {
+	/* "mic_sel_3v3": the vendor sets it high at boot (DECODED). */
+	mic-sel-hog {
+		gpio-hog;
+		gpios = <13 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "mic_sel";
+	};
+};
+
+/*
+ * The boot card on eSDHC1 (DECODED: the board path adds only eSDHC1, with
+ * the card detect on GPIO3_13 and no write protect). The slot holds the
+ * boot card, so the card is always present.
+ */
+&esdhc1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_esdhc1>;
+	bus-width = <4>;
+	non-removable;
+	no-1-8-v;
+	status = "okay";
+};
+
+/*
+ * RMII (DECODED: the shared FEC platform data and the stock boot loader
+ * of this panel, which turns on the RMII mode of the MII gasket). The
+ * 50 MHz reference enters on FEC_REF_CLK (DECODED pad function).
+ */
+&fec {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_fec>;
+	phy-mode = "rmii";
+	phy-handle = <&ethphy>;
+	phy-supply = <&reg_fec_pwr>;
+	/* "fec-rst" GPIO7_6, active low pulse of 1 ms (DECODED). */
+	phy-reset-gpios = <&gpio7 6 GPIO_ACTIVE_LOW>;
+	phy-reset-duration = <1>;
+	status = "okay";
+
+	mdio {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/*
+		 * SMSC LAN8720A at MDIO address 0, ID 0x0007c0f1 (TESTED).
+		 * Energy detect power-down stays off, as after a PHY reset.
+		 * The vendor drivers do not turn it on. In this mode the PHY
+		 * stops its 50 MHz clock output while the cable has no signal.
+		 */
+		ethphy: ethernet-phy@0 {
+			reg = <0>;
+			smsc,disable-energy-detect;
+		};
+	};
+};
+
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c1>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	/* DA9053 at 0x48, IRQ on GPIO7_11 level low (DECODED, the shared PMIC data). */
+	pmic: pmic@48 {
+		compatible = "dlg,da9053-aa", "dlg,da9052";
+		reg = <0x48>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_pmic>;
+		interrupt-parent = <&gpio7>;
+		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
+
+		/*
+		 * The vendor PMIC data is the same for all products. It gives
+		 * one consumer: BUCKCORE supplies "cpu_vddgp" (DECODED). The
+		 * other rails stay as the PMIC starts them: no voltage limits
+		 * and always on. U-Boot changes only VDDGP, so the other rails
+		 * have their power-on values (GUESS: enough for the board).
+		 */
+		regulators {
+			/*
+			 * VDDGP, the CPU core (DECODED). The limits are the
+			 * ones of the TSS-752. The kernel sets only the
+			 * voltages of the operating points.
+			 */
+			buck1_reg: buck1 {
+				regulator-name = "vddgp";
+				regulator-min-microvolt = <900000>;
+				regulator-max-microvolt = <1250000>;
+				regulator-always-on;
+			};
+
+			buck2 {
+				regulator-always-on;
+			};
+
+			buck3 {
+				regulator-always-on;
+			};
+
+			buck4 {
+				regulator-always-on;
+			};
+
+			ldo1 {
+				regulator-always-on;
+			};
+
+			ldo2 {
+				regulator-always-on;
+			};
+
+			ldo3 {
+				regulator-always-on;
+			};
+
+			ldo4 {
+				regulator-always-on;
+			};
+
+			ldo5 {
+				regulator-always-on;
+			};
+
+			ldo6 {
+				regulator-always-on;
+			};
+
+			ldo7 {
+				regulator-always-on;
+			};
+
+			ldo8 {
+				regulator-always-on;
+			};
+
+			ldo9 {
+				regulator-always-on;
+			};
+
+			ldo10 {
+				regulator-always-on;
+			};
+		};
+	};
+
+	/*
+	 * The vendor TSW1050 board path registers a TLC59116 LED driver at
+	 * 0x60 (5 outputs). On a tested TSW-1050 nothing answers at 0x60 or
+	 * at the TLC59116 all-call address 0x68, and the keys have no LEDs,
+	 * so the board has no such LED driver.
+	 */
+};
+
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c2>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/* TLV320AIC3204 codec at 0x18 (DECODED). */
+	codec: audio-codec@18 {
+		compatible = "ti,tlv320aic32x4";
+		reg = <0x18>;
+		#sound-dai-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_codec>;
+		/* MCLK is CCM SSI_EXT1 on the GPIO_0 pad, 24 MHz (see &clks). */
+		clocks = <&clks IMX5_CLK_SSI_EXT1_GATE>;
+		clock-names = "mclk";
+		/* "codec_rst_3v3", active low (DECODED). The driver releases it at probe. */
+		reset-gpios = <&gpio2 10 GPIO_ACTIVE_LOW>;
+		iov-supply = <&reg_codec_iov>;
+		ldoin-supply = <&reg_codec_ldoin>;
+		/*
+		 * Digital (PDM) microphone: data on SCLK/MFP3, clock from
+		 * MISO/MFP4 (DECODED: the vendor writes ADC setup = 0xdc and
+		 * MISO/MFP4 = 0x0e). The clock is ADC_MOD_CLK: 2.048 MHz at
+		 * 16 kHz, 1.024 MHz at 8 kHz (the vendor rate).
+		 */
+		ti,dmic-data-pin = <1>;		/* AIC32X4_DMIC_DATA_MFP3 */
+		aic32x4-gpio-func = <
+			0xff	/* MFP1 DIN: default */
+			0xff	/* MFP2 DOUT: default */
+			0xff	/* MFP3 SCLK: default, the microphone data input */
+			0x0e	/* MFP4 MISO: AIC32X4_MFP4_DMIC_CLK */
+			0xff	/* MFP5 GPIO: default */
+		>;
+	};
+
+	/*
+	 * ST M24M01, 1 Mbit, at 0x54 (DECODED). Read only. It holds the MAC
+	 * address of the panel at offset 0x10 (TESTED).
+	 */
+	eeprom@54 {
+		compatible = "st,24c1024", "atmel,24c1024";
+		reg = <0x54>;
+		pagesize = <256>;
+		read-only;
+	};
+};
+
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c3>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	/*
+	 * Touch controller "ETML" at 0x04 (DECODED). The vendor driver
+	 * "etml_ts" uses the EETI eGalax I2C protocol (LIKELY: the same
+	 * address, the same 10-byte packets and the same command format),
+	 * so this uses the mainline eGalax driver.
+	 *
+	 * Protocol of the vendor driver (DECODED):
+	 * - The IRQ line is low while a packet waits. The driver reads
+	 *   10-byte packets with plain I2C reads (no register address) until
+	 *   the line goes high.
+	 * - Byte 0 is the report ID. 0x04 is a touch report, 0x03 is a
+	 *   diagnostic answer.
+	 * - Touch report: byte 1 is the status, bit 7 = valid, bits 6..2 =
+	 *   contact ID, bit 0 = down. X is bytes 2 (low) and 3 (high), Y is
+	 *   bytes 4 and 5, 15 bit each. The vendor uses X and Y shifted
+	 *   right by 4 (0..2047) and then multiplies X by 1.08.
+	 * - Commands are 10-byte writes: 03 03 0a 01 44 asks for the
+	 *   firmware version, 03 03 0a 01 45 for the name, and
+	 *   03 05 0a 03 36 3f 02 puts the controller in deep sleep. The
+	 *   answer comes as a report 0x03.
+	 * - The vendor allows 10 contacts. The mainline driver handles 5.
+	 *
+	 * The five keys are touch zones right of the picture (DECODED, the
+	 * vendor key data): after the vendor scaling, a touch with
+	 * x > 2080 is a key. The key centers are y = 251, 661, 1027, 1436
+	 * and 1799 (0..2047), with a radius of 100, top to bottom: BACK,
+	 * HOME, MENU, VOLUMEUP and VOLUMEDOWN in the vendor key map. The
+	 * touch-overlay below maps them (see there).
+	 */
+	touchscreen@4 {
+		compatible = "eeti,egalax_ts";
+		reg = <0x04>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_touch>;
+		/*
+		 * "cap_ts_int_n" GPIO3_4 (DECODED). The vendor driver reads
+		 * packets while the line is low. With a falling-edge trigger
+		 * one missed edge leaves the line low and touch stops
+		 * (TESTED), so use level low.
+		 */
+		interrupt-parent = <&gpio3>;
+		interrupts = <4 IRQ_TYPE_LEVEL_LOW>;
+		/* The driver wakes the controller with a pulse on the IRQ line. */
+		wakeup-gpios = <&gpio3 4 GPIO_ACTIVE_LOW>;
+		/*
+		 * "cap_ts_rst_n" GPIO3_3, active low (DECODED). The vendor
+		 * driver pulses it at probe: high 5 ms, low 8 ms, high, then
+		 * waits 50 ms (DECODED). Without a pulse the controller stays
+		 * silent after a warm reboot (TESTED).
+		 */
+		reset-gpios = <&gpio3 3 GPIO_ACTIVE_LOW>;
+
+		/*
+		 * Raw touch space 0..32767 on both axes. Measured on the panel
+		 * (TESTED): the picture covers x 0..about 29900 and the full
+		 * height. The five keys are at x about 31700..32700, with
+		 * centers at y about 0.14, 0.32, 0.51, 0.68 and 0.88 of the
+		 * height. The vendor centers (DECODED, scaled to 0..32767) are
+		 * 4018, 10581, 16439, 22987 and 28797.
+		 *
+		 * The touchscreen segment is the picture. The axes report
+		 * 0..29899 and 0..32767, so the full range of each axis is the
+		 * picture, as on the TSS-752 (1600 x 1024 touch units for
+		 * 800 x 480 pixels). User space scales the range to
+		 * 1280 x 800. Touches between the picture and the keys are
+		 * dropped.
+		 *
+		 * Key boxes: x 30600..32767. The y limits are halfway between
+		 * the key centers: 7500, 13550, 19600 and 25700. The key codes
+		 * are the ones of the TSS-752 and the xx60 panels:
+		 * KEY_F13..KEY_F17, top to bottom.
+		 */
+		touch-overlay {
+			segment-screen {
+				label = "screen";
+				x-origin = <0>;
+				x-size = <29900>;
+				y-origin = <0>;
+				y-size = <32768>;
+			};
+
+			segment-key1 {
+				label = "key1";
+				linux,code = <KEY_F13>;
+				x-origin = <30600>;
+				x-size = <2168>;
+				y-origin = <0>;
+				y-size = <7500>;
+			};
+
+			segment-key2 {
+				label = "key2";
+				linux,code = <KEY_F14>;
+				x-origin = <30600>;
+				x-size = <2168>;
+				y-origin = <7500>;
+				y-size = <6050>;
+			};
+
+			segment-key3 {
+				label = "key3";
+				linux,code = <KEY_F15>;
+				x-origin = <30600>;
+				x-size = <2168>;
+				y-origin = <13550>;
+				y-size = <6050>;
+			};
+
+			segment-key4 {
+				label = "key4";
+				linux,code = <KEY_F16>;
+				x-origin = <30600>;
+				x-size = <2168>;
+				y-origin = <19600>;
+				y-size = <6100>;
+			};
+
+			segment-key5 {
+				label = "key5";
+				linux,code = <KEY_F17>;
+				x-origin = <30600>;
+				x-size = <2168>;
+				y-origin = <25700>;
+				y-size = <7068>;
+			};
+		};
+	};
+
+	/*
+	 * No light sensor. The other operating system of the panel has an
+	 * ISL29023 driver for I2C3 0x44, but the driver turns the sensor on
+	 * only for the product ID 0x3c (DECODED). The product ID comes from
+	 * the GPIO6_7..12 straps. In the vendor Android kernel, 0x2f is the
+	 * TSW1050 and 0x3c is the TST902 (DECODED). The vendor Android user
+	 * space marks a light sensor only for the products 0x17, 0x18 and
+	 * 0x3c (DECODED). On a tested TSW-1050 nothing answers at 0x44, and
+	 * on I2C1, I2C2 and I2C3 only the known parts answer (TESTED).
+	 */
+};
+
+&pwm2 {
+	status = "okay";
+};
+
+/* The CPU side of the codec link, I2S slave (DECODED). */
+&ssi2 {
+	status = "okay";
+};
+
+/*
+ * UART1 pads in the common pad table (DECODED). No UART access on this
+ * panel is known. The driver uses SDMA for a UART that is not the kernel
+ * console. In a test on this panel the SDMA timed out on the UART channel
+ * ("Timeout waiting for CH0 ready" with a getty on ttymxc0). The TSS-752
+ * never uses SDMA for this UART, because the console is on it. So the
+ * UART uses no DMA here.
+ */
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_uart1>;
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	status = "okay";
+};
+
+&wdog1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_wdog1>;
+	status = "okay";
+};
