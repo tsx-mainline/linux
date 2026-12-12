@@ -144,13 +144,12 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&pinctrl_backlight>;
 		/*
-		 * PWM2, 50000 ns (20 kHz), DECODED. The vendor backlight data
-		 * has the same "no inversion" flag as on the TSS-752 (DECODED).
-		 * The TSS-752 works with PWM_POLARITY_INVERTED (TESTED on the
-		 * TSS-752), so the same here (LIKELY). If the brightness goes
-		 * the wrong way, remove the flag.
+		 * PWM2, 50000 ns (20 kHz), DECODED. Normal polarity (TESTED on
+		 * the TSW-1050): with PWM_POLARITY_INVERTED, full brightness
+		 * gave a dark screen and a low level gave a lit screen. The
+		 * TSS-752 needs the inversion, the TSW-1050 does not.
 		 */
-		pwms = <&pwm2 0 50000 PWM_POLARITY_INVERTED>;
+		pwms = <&pwm2 0 50000 0>;
 		brightness-levels = <0 255>;
 		num-interpolated-steps = <255>;
 		/* Vendor default 204 of 255 (DECODED). */
