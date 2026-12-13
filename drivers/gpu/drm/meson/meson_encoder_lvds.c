@@ -26,6 +26,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/of_graph.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 
 #include <drm/drm_atomic_helper.h>
@@ -542,6 +543,16 @@ struct meson_encoder_lvds {
 	/* set by atomic_pre_enable, used by atomic_enable */
 	bool running;
 	struct meson_lvds_cfg cfg;
+	struct drm_display_mode mode;
+	u32 bus_format;
+
+	/*
+	 * Standby (DPMS off): ENCL and the lanes send black, and this extra
+	 * reference keeps the panel supply on (see meson_lvds_standby()).
+	 */
+	struct regulator *panel_supply;
+	bool panel_held;
+	bool standby;
 };
 
 #define bridge_to_meson_encoder_lvds(x) \
@@ -826,6 +837,99 @@ static int meson_encoder_lvds_atomic_check(struct drm_bridge *bridge,
 	return ret;
 }
 
+static struct drm_crtc_state *
+meson_lvds_new_crtc_state(struct drm_bridge *bridge,
+			  struct drm_atomic_commit *state, u32 *bus_format)
+{
+	struct drm_bridge_state *bridge_state;
+	struct drm_connector_state *conn_state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_connector *connector;
+
+	connector = drm_atomic_get_new_connector_for_encoder(state, bridge->encoder);
+	if (WARN_ON(!connector))
+		return NULL;
+
+	conn_state = drm_atomic_get_new_connector_state(state, connector);
+	if (WARN_ON(!conn_state))
+		return NULL;
+
+	crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
+	if (WARN_ON(!crtc_state))
+		return NULL;
+
+	bridge_state = drm_atomic_get_new_bridge_state(state, bridge);
+	*bus_format = meson_encoder_lvds_bus_format(bridge_state, connector);
+
+	return crtc_state;
+}
+
+/*
+ * Standby: the panel shows a white flash when its power comes back, even with
+ * the encoder running before it. The stock firmware never switches the LCD
+ * power for its standby: its display HAL skips the LCD power call on the
+ * TSW-560/760/1060, and the vendor fb blank only disables the OSD layer.
+ *
+ * So DPMS off keeps the panel supply, ENCL, the LVDS lanes and the clocks on
+ * and only turns the layers off. With every layer off, the VPP sends its
+ * dummy data. The VPP works in YUV on Meson8 and ENCL converts to RGB, so
+ * the dummy data is YUV black. The CRTC keeps the postblend on for it (see
+ * meson_crtc_atomic_disable()). DPMS on then only turns the layers on again.
+ */
+static void meson_lvds_standby(struct meson_encoder_lvds *lvds)
+{
+	struct meson_drm *priv = lvds->priv;
+
+	writel_relaxed(0x108080, priv->io_base + _REG(VPP_DUMMY_DATA));
+	writel_relaxed(0x108080, priv->io_base + _REG(VPP_DUMMY_DATA1));
+	priv->viu.osd1_enabled = false;
+	priv->viu.osd1_commit = false;
+	priv->viu.vd1_enabled = false;
+	priv->viu.vd1_commit = false;
+	writel_bits_relaxed(VPP_OSD1_POSTBLEND | VPP_OSD2_POSTBLEND |
+			    VPP_VD1_POSTBLEND | VPP_VD2_POSTBLEND |
+			    VPP_VD1_PREBLEND | VPP_VD2_PREBLEND, 0,
+			    priv->io_base + _REG(VPP_MISC));
+
+	lvds->standby = true;
+	priv->venc.lvds_standby = true;
+
+	/* at least two complete black frames (60 Hz) */
+	msleep(50);
+}
+
+static void meson_lvds_stop(struct meson_encoder_lvds *lvds)
+{
+	meson_lvds_encl_off(lvds->priv->io_base);
+	meson_lvds_clk_disable(lvds);
+	lvds->running = false;
+
+	meson_lvds_dump_regs(lvds);
+}
+
+static void meson_lvds_panel_release(struct meson_encoder_lvds *lvds)
+{
+	if (lvds->panel_held) {
+		regulator_disable(lvds->panel_supply);
+		lvds->panel_held = false;
+	}
+}
+
+/*
+ * Leave the standby with a full stop, in the order of the disable path:
+ * lanes off, panel off (if panel_off), ENCL and clocks off.
+ */
+static void meson_lvds_standby_off(struct meson_encoder_lvds *lvds,
+				   bool panel_off)
+{
+	meson_lvds_ports_off(lvds->hhi);
+	if (panel_off)
+		meson_lvds_panel_release(lvds);
+	meson_lvds_stop(lvds);
+	lvds->standby = false;
+	lvds->priv->venc.lvds_standby = false;
+}
+
 /*
  * The vendor driver (lcd_module_enable()) sets up the clocks, ENCL, the TCON,
  * the LVDS block and the PHY first (_init_lcd_driver()) and only then runs
@@ -847,29 +951,27 @@ static void meson_encoder_lvds_atomic_pre_enable(struct drm_bridge *bridge,
 	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
 	struct meson_drm *priv = lvds->priv;
 	void __iomem *io_base = priv->io_base;
-	struct drm_bridge_state *bridge_state;
-	struct drm_connector_state *conn_state;
 	struct drm_crtc_state *crtc_state;
-	struct drm_connector *connector;
 	struct meson_lvds_cfg *cfg = &lvds->cfg;
 	struct meson_lvds_timing t;
 	u32 bus_format;
 	int ret;
 
-	connector = drm_atomic_get_new_connector_for_encoder(state, bridge->encoder);
-	if (WARN_ON(!connector))
+	crtc_state = meson_lvds_new_crtc_state(bridge, state, &bus_format);
+	if (!crtc_state)
 		return;
 
-	conn_state = drm_atomic_get_new_connector_state(state, connector);
-	if (WARN_ON(!conn_state))
-		return;
-
-	crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
-	if (WARN_ON(!crtc_state))
-		return;
-
-	bridge_state = drm_atomic_get_new_bridge_state(state, bridge);
-	bus_format = meson_encoder_lvds_bus_format(bridge_state, connector);
+	if (lvds->standby) {
+		/* the same mode: the output still runs, atomic_enable resumes */
+		if (bus_format == lvds->bus_format &&
+		    drm_mode_equal(&crtc_state->adjusted_mode, &lvds->mode))
+			return;
+		/*
+		 * A new mode: restart the output. The panel keeps its power,
+		 * atomic_enable drops the extra reference.
+		 */
+		meson_lvds_standby_off(lvds, false);
+	}
 
 	drm_dbg_kms(priv->drm, "LVDS: enable " DRM_MODE_FMT ", bus format 0x%04x\n",
 		    DRM_MODE_ARG(&crtc_state->adjusted_mode), bus_format);
@@ -878,6 +980,9 @@ static void meson_encoder_lvds_atomic_pre_enable(struct drm_bridge *bridge,
 	ret = meson_lvds_calc(&t, bus_format, cfg);
 	if (WARN_ON(ret))
 		return;
+
+	drm_mode_copy(&lvds->mode, &crtc_state->adjusted_mode);
+	lvds->bus_format = bus_format;
 
 	meson_lvds_dump_cfg(lvds, cfg);
 
@@ -908,6 +1013,17 @@ static void meson_encoder_lvds_atomic_enable(struct drm_bridge *bridge,
 {
 	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
 
+	/* the panel prepare holds its own reference again */
+	meson_lvds_panel_release(lvds);
+
+	if (lvds->standby) {
+		/* the output still runs: the layers come back with the commit */
+		lvds->standby = false;
+		lvds->priv->venc.lvds_standby = false;
+		drm_dbg_kms(lvds->priv->drm, "LVDS: resume from standby\n");
+		return;
+	}
+
 	if (!lvds->running)
 		return;
 
@@ -921,6 +1037,21 @@ static void meson_encoder_lvds_atomic_disable(struct drm_bridge *bridge,
 {
 	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
 
+	/*
+	 * Every disable enters the standby: a compositor turns the output
+	 * off with a full CRTC disable as well (wlroots clears the mode), so
+	 * the CRTC state does not show a DPMS off. The next enable resumes or,
+	 * with a new mode, restarts the output. A shutdown, a suspend and an
+	 * unbind stop the standby (meson_encoder_lvds_standby_stop()).
+	 */
+	if (lvds->running && lvds->panel_supply &&
+	    !regulator_enable(lvds->panel_supply)) {
+		lvds->panel_held = true;
+		drm_dbg_kms(lvds->priv->drm, "LVDS: standby\n");
+		meson_lvds_standby(lvds);
+		return;
+	}
+
 	drm_dbg_kms(lvds->priv->drm, "LVDS: disable\n");
 
 	meson_lvds_ports_off(lvds->hhi);
@@ -931,11 +1062,8 @@ static void meson_encoder_lvds_atomic_post_disable(struct drm_bridge *bridge,
 {
 	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
 
-	meson_lvds_encl_off(lvds->priv->io_base);
-	meson_lvds_clk_disable(lvds);
-	lvds->running = false;
-
-	meson_lvds_dump_regs(lvds);
+	if (!lvds->standby)
+		meson_lvds_stop(lvds);
 }
 
 static const struct drm_bridge_funcs meson_encoder_lvds_bridge_funcs = {
@@ -1046,6 +1174,21 @@ int meson_encoder_lvds_probe(struct meson_drm *priv)
 	 */
 	lvds->next_bridge->pre_enable_prev_first = true;
 
+	/*
+	 * The panel supply (panel-lvds "power-supply"), for the standby. With
+	 * no supply, DPMS off stops the output as a disable does.
+	 */
+	remote = of_graph_get_remote_node(priv->dev->of_node, 3, 0);
+	lvds->panel_supply = devm_of_regulator_get_optional(priv->dev, remote,
+							    "power");
+	of_node_put(remote);
+	if (IS_ERR(lvds->panel_supply)) {
+		ret = PTR_ERR(lvds->panel_supply);
+		lvds->panel_supply = NULL;
+		if (ret == -EPROBE_DEFER)
+			return ret;
+	}
+
 	lvds->bridge.of_node = priv->dev->of_node;
 	lvds->bridge.type = DRM_MODE_CONNECTOR_LVDS;
 
@@ -1085,9 +1228,27 @@ err_remove_bridge:
 	return ret;
 }
 
+/*
+ * DRM does not disable an inactive CRTC again, so a shutdown, a suspend or
+ * an unbind leaves the standby running. Stop the output and the panel here.
+ */
+void meson_encoder_lvds_standby_stop(struct meson_drm *priv)
+{
+	struct meson_encoder_lvds *lvds = priv->encoders[MESON_ENC_LVDS];
+
+	if (lvds && lvds->standby) {
+		dev_dbg(priv->dev, "LVDS: stop standby\n");
+		meson_lvds_standby_off(lvds, true);
+		writel_bits_relaxed(VPP_POSTBLEND_ENABLE, 0,
+				    priv->io_base + _REG(VPP_MISC));
+	}
+}
+
 void meson_encoder_lvds_remove(struct meson_drm *priv)
 {
 	struct meson_encoder_lvds *lvds = priv->encoders[MESON_ENC_LVDS];
+
+	meson_encoder_lvds_standby_stop(priv);
 
 	if (lvds) {
 		drm_bridge_remove(&lvds->bridge);

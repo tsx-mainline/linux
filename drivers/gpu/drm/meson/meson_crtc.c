@@ -186,10 +186,14 @@ static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
 	priv->viu.vd1_enabled = false;
 	priv->viu.vd1_commit = false;
 
-	/* Disable VPP Postblend */
+	/*
+	 * Disable VPP Postblend. The LVDS standby keeps the postblend on: it
+	 * sends the dummy data (black) to the running output.
+	 */
 	writel_bits_relaxed(VPP_OSD1_POSTBLEND | VPP_VD1_POSTBLEND |
-			    VPP_VD1_PREBLEND | VPP_POSTBLEND_ENABLE, 0,
-			    priv->io_base + _REG(VPP_MISC));
+			    VPP_VD1_PREBLEND |
+			    (priv->venc.lvds_standby ? 0 : VPP_POSTBLEND_ENABLE),
+			    0, priv->io_base + _REG(VPP_MISC));
 
 	if (crtc->state->event && !crtc->state->active) {
 		spin_lock_irq(&crtc->dev->event_lock);
