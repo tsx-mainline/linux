@@ -462,13 +462,17 @@ static void meson_lvds_ports_on(void __iomem *io_base, struct regmap *hhi,
 			   FIELD_PREP(HHI_DIF_CSI_PHY_LANES, cfg->lanes));
 }
 
-/* vendor lcd_ports_ctrl_lvds(OFF) and _disable_lcd_driver() */
-static void meson_lvds_ports_off(void __iomem *io_base, struct regmap *hhi)
+/* vendor lcd_ports_ctrl_lvds(OFF) */
+static void meson_lvds_ports_off(struct regmap *hhi)
 {
 	regmap_write(hhi, HHI_DIF_CSI_PHY_CNTL1, 0);
 	regmap_write(hhi, HHI_DIF_CSI_PHY_CNTL2, HHI_DIF_CSI_PHY_CNTL2_OFF);
 	regmap_write(hhi, HHI_DIF_CSI_PHY_CNTL3, HHI_DIF_CSI_PHY_CNTL3_OFF);
+}
 
+/* vendor _disable_lcd_driver() */
+static void meson_lvds_encl_off(void __iomem *io_base)
+{
 	writel_bits_relaxed(LVDS_GEN_FIFO_EN, 0, io_base + _REG(LVDS_GEN_CNTL));
 	writel_relaxed(0, io_base + _REG(ENCL_VIDEO_EN));
 }
@@ -534,6 +538,10 @@ struct meson_encoder_lvds {
 	struct clk *exclusive[LVDS_CLK_NUM];
 	unsigned int num_exclusive;
 	bool clk_enabled;
+
+	/* set by atomic_pre_enable, used by atomic_enable */
+	bool running;
+	struct meson_lvds_cfg cfg;
 };
 
 #define bridge_to_meson_encoder_lvds(x) \
@@ -818,8 +826,23 @@ static int meson_encoder_lvds_atomic_check(struct drm_bridge *bridge,
 	return ret;
 }
 
-static void meson_encoder_lvds_atomic_enable(struct drm_bridge *bridge,
-					     struct drm_atomic_state *state)
+/*
+ * The vendor driver (lcd_module_enable()) sets up the clocks, ENCL, the TCON,
+ * the LVDS block and the PHY first (_init_lcd_driver()) and only then runs
+ * the panel power sequence. Its last step ("signal") switches the PHY lanes
+ * on, 20 ms after the panel enable GPIO. The panel bridge is set to pre-enable
+ * after this bridge (see meson_encoder_lvds_probe()), so the same order is:
+ *
+ *   atomic_pre_enable:  clocks, ENCL, TCON, LVDS, PHY (lanes off)
+ *   panel prepare:      panel power sequence
+ *   atomic_enable:      LVDS FIFO and PHY lanes on
+ *   panel enable:       backlight
+ *
+ * and in reverse for the disable path. ENCL then scans out for the whole
+ * panel power-up, and the panel gets complete frames from the first one.
+ */
+static void meson_encoder_lvds_atomic_pre_enable(struct drm_bridge *bridge,
+						 struct drm_atomic_state *state)
 {
 	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
 	struct meson_drm *priv = lvds->priv;
@@ -828,8 +851,8 @@ static void meson_encoder_lvds_atomic_enable(struct drm_bridge *bridge,
 	struct drm_connector_state *conn_state;
 	struct drm_crtc_state *crtc_state;
 	struct drm_connector *connector;
+	struct meson_lvds_cfg *cfg = &lvds->cfg;
 	struct meson_lvds_timing t;
-	struct meson_lvds_cfg cfg;
 	u32 bus_format;
 	int ret;
 
@@ -852,31 +875,43 @@ static void meson_encoder_lvds_atomic_enable(struct drm_bridge *bridge,
 		    DRM_MODE_ARG(&crtc_state->adjusted_mode), bus_format);
 
 	meson_lvds_timing_from_mode(&crtc_state->adjusted_mode, &t);
-	ret = meson_lvds_calc(&t, bus_format, &cfg);
+	ret = meson_lvds_calc(&t, bus_format, cfg);
 	if (WARN_ON(ret))
 		return;
 
-	meson_lvds_dump_cfg(lvds, &cfg);
+	meson_lvds_dump_cfg(lvds, cfg);
 
 	meson_lvds_hhi_prepare(lvds->hhi);
 
-	ret = meson_lvds_clk_enable(lvds, &cfg);
+	ret = meson_lvds_clk_enable(lvds, cfg);
 	if (ret)
 		return;
 
 	meson_lvds_set_clk_div(io_base, lvds->hhi);
-	meson_lvds_set_venc(io_base, &cfg);
+	meson_lvds_set_venc(io_base, cfg);
 	meson_encl_load_gamma(priv);
-	meson_lvds_set_tcon(io_base, &cfg);
-	meson_lvds_set_control(io_base, &cfg);
-	meson_lvds_phy_init(io_base, lvds->hhi, &cfg);
-	meson_lvds_ports_on(io_base, lvds->hhi, &cfg);
+	meson_lvds_set_tcon(io_base, cfg);
+	meson_lvds_set_control(io_base, cfg);
+	meson_lvds_phy_init(io_base, lvds->hhi, cfg);
 
 	priv->venc.current_mode = MESON_VENC_MODE_LVDS;
 
 	/* the CRTC may have armed the vsync IRQ for the previous encoder */
 	if (readl_relaxed(io_base + _REG(VENC_INTCTRL)))
 		meson_venc_enable_vsync(priv);
+
+	lvds->running = true;
+}
+
+static void meson_encoder_lvds_atomic_enable(struct drm_bridge *bridge,
+					     struct drm_atomic_state *state)
+{
+	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
+
+	if (!lvds->running)
+		return;
+
+	meson_lvds_ports_on(lvds->priv->io_base, lvds->hhi, &lvds->cfg);
 
 	meson_lvds_dump_regs(lvds);
 }
@@ -885,12 +920,20 @@ static void meson_encoder_lvds_atomic_disable(struct drm_bridge *bridge,
 					      struct drm_atomic_state *state)
 {
 	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
-	struct meson_drm *priv = lvds->priv;
 
-	drm_dbg_kms(priv->drm, "LVDS: disable\n");
+	drm_dbg_kms(lvds->priv->drm, "LVDS: disable\n");
 
-	meson_lvds_ports_off(priv->io_base, lvds->hhi);
+	meson_lvds_ports_off(lvds->hhi);
+}
+
+static void meson_encoder_lvds_atomic_post_disable(struct drm_bridge *bridge,
+						   struct drm_atomic_state *state)
+{
+	struct meson_encoder_lvds *lvds = bridge_to_meson_encoder_lvds(bridge);
+
+	meson_lvds_encl_off(lvds->priv->io_base);
 	meson_lvds_clk_disable(lvds);
+	lvds->running = false;
 
 	meson_lvds_dump_regs(lvds);
 }
@@ -899,8 +942,10 @@ static const struct drm_bridge_funcs meson_encoder_lvds_bridge_funcs = {
 	.attach = meson_encoder_lvds_attach,
 	.mode_valid = meson_encoder_lvds_mode_valid,
 	.atomic_check = meson_encoder_lvds_atomic_check,
+	.atomic_pre_enable = meson_encoder_lvds_atomic_pre_enable,
 	.atomic_enable = meson_encoder_lvds_atomic_enable,
 	.atomic_disable = meson_encoder_lvds_atomic_disable,
+	.atomic_post_disable = meson_encoder_lvds_atomic_post_disable,
 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
 	.atomic_reset = drm_atomic_helper_bridge_reset,
@@ -992,6 +1037,14 @@ int meson_encoder_lvds_probe(struct meson_drm *priv)
 	if (IS_ERR(lvds->next_bridge))
 		return dev_err_probe(priv->dev, PTR_ERR(lvds->next_bridge),
 				     "LVDS: failed to find the panel\n");
+
+	/*
+	 * Prepare the panel after the pre-enable of this bridge and unprepare
+	 * it before the post-disable: the encoder runs before the panel
+	 * powers up and stops after it powered down (vendor order, see
+	 * meson_encoder_lvds_atomic_pre_enable()).
+	 */
+	lvds->next_bridge->pre_enable_prev_first = true;
 
 	lvds->bridge.of_node = priv->dev->of_node;
 	lvds->bridge.type = DRM_MODE_CONNECTOR_LVDS;
