@@ -158,12 +158,9 @@ static int mp3309c_bl_update_status(struct backlight_device *bl)
 		/*
 		 * Analog (by I2C command) control mode
 		 *
-		 * The first time, before setting brightness, we must enable the
-		 * device
+		 * Dimming value 0 is the lowest LED current, not zero current.
+		 * Brightness 0 therefore shuts the device down (EN bit off).
 		 */
-		if (chip->pdata->status == FIRST_POWER_ON)
-			mp3309c_enable_device(chip);
-
 		/*
 		 * Dimming mode I2C command (fixed dimming range 0..31)
 		 *
@@ -179,9 +176,18 @@ static int mp3309c_bl_update_status(struct backlight_device *bl)
 		for (i = 0; i <= 5; i++)
 			bits_val += ((analog_val >> i) & 0x01) << (6 - i);
 		ret = regmap_update_bits(chip->regmap, REG_I2C_0,
-					 ANALOG_I2C_REG_MASK, bits_val);
+					 ANALOG_I2C_REG_MASK |
+					 (brightness ? 0 : REG_I2C_0_EN),
+					 bits_val);
 		if (ret)
 			return ret;
+
+		/* the new value is in place: enable the device again */
+		if (brightness > 0 && chip->pdata->status != BACKLIGHT_ON) {
+			ret = mp3309c_enable_device(chip);
+			if (ret)
+				return ret;
+		}
 
 		if (brightness > 0)
 			chip->pdata->status = BACKLIGHT_ON;
