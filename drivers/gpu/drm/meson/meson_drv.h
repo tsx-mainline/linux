@@ -200,6 +200,8 @@ struct meson_drm {
 		bool hdmi_repeat;
 		bool venc_repeat;
 		bool hdmi_use_enci;
+		/* the LVDS output sends black frames (DPMS off) */
+		bool lvds_standby;
 	} venc;
 
 	struct {

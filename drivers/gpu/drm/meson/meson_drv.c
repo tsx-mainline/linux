@@ -558,13 +558,18 @@ static const struct component_master_ops meson_drv_master_ops = {
 static int __maybe_unused meson_drv_pm_suspend(struct device *dev)
 {
 	struct meson_drm *priv = dev_get_drvdata(dev);
+	int ret;
 
 	if (!priv)
 		return 0;
 
 	// TODO: video clock suspend
 
-	return drm_mode_config_helper_suspend(priv->drm);
+	ret = drm_mode_config_helper_suspend(priv->drm);
+	if (!ret)
+		meson_encoder_lvds_standby_stop(priv);
+
+	return ret;
 }
 
 static int __maybe_unused meson_drv_pm_resume(struct device *dev)
@@ -594,6 +599,7 @@ static void meson_drv_shutdown(struct platform_device *pdev)
 
 	drm_kms_helper_poll_fini(priv->drm);
 	drm_atomic_helper_shutdown(priv->drm);
+	meson_encoder_lvds_standby_stop(priv);
 }
 
 /*
